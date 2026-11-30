@@ -77,7 +77,7 @@
 
 const sessionStateModule = require('./session-state.cjs');
 const { activityForUpdate } = require('./activity-intervals.cjs');
-const { observationsForUpdate, reconcileObservations } = require('./codex-observation.cjs');
+const { observationsForUpdate, collectObservationUpdates } = require('./codex-observation.cjs');
 const { stateCall } = require('./hook-input.cjs');
 const { claim } = require('./checkpoint-claim.cjs');
 
@@ -88,7 +88,7 @@ function deny(reason) {
     hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason,
   } }));
 }
-const { resolveSessionRecords, captureTokenUsageFromResolved, resolveCodexRolloutPath } = require('./token-usage.cjs');
+const { readCodexRollout, captureTokenUsageFromResolved, resolveCodexRolloutPath } = require('./token-usage.cjs');
 const { activeMsFromEvent, activeMsFromResolved } = require('./active-time.cjs');
 const fs = require('fs');
 const path = require('path');
@@ -716,10 +716,15 @@ async function main() {
     // With nothing to stamp, a caller-sent value is removed. Done before
     // anything else can fail, so a failure later still strips it.
     const callerSentObserved = Object.hasOwn(stateUpdates, 'observed_tool_calls') || Object.hasOwn(stateUpdates, 'observation_supported');
+    let ownPath = null;
     let resolved = null;
-    try { resolved = resolveSessionRecords(event); } catch { /* capture is best-effort */ }
     try {
-      const refreshed = sessionState.update(current => reconcileObservations(current, resolved));
+      ownPath = resolveCodexRolloutPath(event);
+      resolved = readCodexRollout(ownPath);
+    } catch { /* capture is best-effort */ }
+    try {
+      const reconcile = collectObservationUpdates(state, ownPath, resolved);
+      const refreshed = sessionState.update(reconcile);
       if (refreshed) state = refreshed;
       const observed = observationsForUpdate(state);
       if (observed) {
