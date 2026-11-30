@@ -47,13 +47,21 @@ produces no post-tool hook leaves the hold in place. Recovery replies from
 reads dispatched before a newer update cannot clear that update's hold. Shell
 commands remain subject to the host's permissions.
 
-Test evidence recognizes native `apply_patch` edits. Shell exit codes come
-from structured runtime status or the matching call's persisted Codex rollout
-header. For a command that yields, the adapter follows the process ID to the
-terminal `write_stdin` result. Rollouts are resolved under
-`CODEX_HOME` when set. Without a verifiable status, the exit remains unknown
-and observation support is not claimed. Ephemeral sessions and wrapped calls
-without a matching runtime receipt may therefore have no verified shell evidence.
+Test evidence recognizes native `apply_patch` edits. Forge verifies shell
+exits from structured hook status, direct calls' matching Codex runtime headers
+(including terminal `write_stdin` polls), or completed command items in
+paginated history. The last source covers calls made inside Codex code mode.
+Forge checks each saved transcript path independently so helper commands can be
+verified when a different agent sends the update. Transcript paths and Codex
+call IDs stay local.
+
+The transcript format may change across Codex versions. Legacy history lacks
+completed command items, and ephemeral sessions have no saved transcript.
+Forge leaves a shell call unverified when its receipt is missing, outside the
+read limit, or conflicts with another receipt. Verification from a completed
+command item also requires the paginated history marker within the read limit.
+Forge withholds exit `124` because these receipts cannot distinguish a
+Codex timeout from a command that genuinely returned that code.
 
 ## Install
 

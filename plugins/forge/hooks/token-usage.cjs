@@ -157,12 +157,12 @@ function byModelList(byModelMap) {
  * `truncated` flag lets active-time.cjs fall back to wall-clock when it
  * can't prove window-start coverage.
  */
-function readJsonlEx(filePath) {
+function visitJsonl(filePath, visit) {
   let raw;
   let truncated = false;
   try {
     const stat = fs.statSync(filePath);
-    if (!stat.isFile()) return { records: [], truncated: false };
+    if (!stat.isFile()) return { truncated: false, malformed: false };
     const fd = fs.openSync(filePath, 'r');
     try {
       const len = Math.min(stat.size, MAX_TRANSCRIPT_BYTES);
@@ -171,25 +171,39 @@ function readJsonlEx(filePath) {
       // Read the TAIL when the file exceeds the cap — recent turns carry the
       // freshest cumulative usage and the active model.
       const position = truncated ? stat.size - len : 0;
-      fs.readSync(fd, buf, 0, len, position);
-      raw = buf.toString('utf8');
+      const bytesRead = fs.readSync(fd, buf, 0, len, position);
+      raw = buf.toString('utf8', 0, bytesRead);
     } finally {
       fs.closeSync(fd);
     }
   } catch {
-    return { records: [], truncated: false };
+    return { truncated: false, malformed: false };
   }
-  const records = [];
-  for (const line of raw.split('\n')) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
+  let malformed = false;
+  for (let start = 0; start < raw.length;) {
+    const newline = raw.indexOf('\n', start);
+    const end = newline === -1 ? raw.length : newline;
+    const line = raw.slice(start, end).trim();
+    start = end + 1;
+    if (!line) continue;
+    let record;
     try {
-      records.push(JSON.parse(trimmed));
+      record = JSON.parse(line);
     } catch {
-      // Partial first line (when we read the tail) or a corrupt line — skip.
+      // The tail can begin mid-record, and a live append may end mid-record.
+      // Neither can supply evidence. Keep complete corrupt lines distinct.
+      if (newline !== -1) malformed = true;
+      continue;
     }
+    visit(record, truncated);
   }
-  return { records, truncated };
+  return { truncated, malformed };
+}
+
+function readJsonlEx(filePath) {
+  const records = [];
+  const status = visitJsonl(filePath, record => records.push(record));
+  return { records, ...status };
 }
 
 /** Back-compat reader: parsed records only (skips malformed lines). */
@@ -439,12 +453,16 @@ function resolveSessionRecords(event) {
   try {
     if (!event || typeof event !== 'object') return null;
     const rollout = resolveCodexRolloutPath(event);
-    if (!rollout) return null;
-    const { records, truncated } = readJsonlEx(rollout);
-    return records.length ? { kind: 'codex', records, truncated } : null;
+    return readCodexRollout(rollout);
   } catch {
     return null; // never throw into a hook
   }
+}
+
+function readCodexRollout(rollout) {
+  if (!rollout) return null;
+  const result = readJsonlEx(rollout);
+  return result.records.length ? { kind: 'codex', ...result } : null;
 }
 
 /**
@@ -496,6 +514,8 @@ module.exports = {
   captureTokenUsageFromResolved,
   resolveSessionRecords,
   resolveCodexRolloutPath,
+  readCodexRollout,
+  visitJsonl,
   captureClaude,
   captureCodex,
   collectClaudeRecords,
