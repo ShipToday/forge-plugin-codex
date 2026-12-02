@@ -8,9 +8,10 @@ const sessionStateModule = require('./session-state.cjs');
 // dropped, never delivered.
 const { UUID_RE } = require('./hook-input.cjs');
 const CHECKPOINT_INTERVAL = 8;
-// The client decides only SDLC relevance. Every tracking choice (link, create,
-// ad-hoc, snooze, dismiss) belongs to the user inside observe_session, so there
-// is no client-side `defer` or `sleep`.
+// The client decides only SDLC relevance. Every outcome (link, create, ad-hoc,
+// snooze, dismiss) is settled inside observe_session, by the user's answer or,
+// when the org has the ticket question turned off, without asking, so there is
+// no client-side `defer` or `sleep`.
 const DISPOSITIONS = ['observe', 'skip'];
 // Arguments that reach the acknowledge command are validated first.
 const SAFE_ARG_RE = /^[A-Za-z0-9._-]{1,128}$/;
@@ -68,16 +69,16 @@ function deliver(session, state, event) {
   // cannot tell a wake-up from a request the user is making of Forge right now
   // (it never reads the message), so the directive leaves that to the model: a
   // request to (resume) tracking IS the wake-up, and any other Forge request
-  // comes first. Not after a decline: "keep a record?" is asked at most once a
+  // comes first. Not after a decline: the ticket question is asked at most once a
   // session, and a wake check would have the model bring it back on its own
   // judgment. Asking Forge to track the session still routes to the observer.
   if (state.status === 'snoozed' && !due && state.wake_condition && !state.declined_once) {
-    return `FORGE ROUTING: The tracking offer in this session is snoozed. Wake condition: ` +
+    return `FORGE ROUTING: The ticket offer in this session is snoozed. Wake condition: ` +
       `${JSON.stringify(oneLine(state.wake_condition))}. To wake, invoke the "forge-autopilot" skill via the ` +
-      `Skill tool with the input "observe session — start the observe_session workflow for passive tracking" ` +
+      `Skill tool with the input "observe session — start the observe_session workflow for work outside a workflow" ` +
       `after completing the user's request. Wake if the user's current message asks Forge to track, or resume ` +
       `tracking, this session. If it asks Forge for something else, handle that request and skip this check — ` +
-      `their request comes first, and the tracking offer can wait for a later turn. Otherwise wake only if the ` +
+      `their request comes first, and the ticket offer can wait for a later turn. Otherwise wake only if the ` +
       `message clearly satisfies the wake condition. If not, continue normally and do NOT mention this check ` +
       `to the user.`;
   }
@@ -95,8 +96,8 @@ function deliver(session, state, event) {
     `Codex passive delivery instructions. Session state: ${JSON.stringify(session.stateFilePath)}. ` +
     `Evaluate delivered_observation ${due.id} once in this active turn; preserve the user's substantive final answer. ` +
     `Decide only whether this session contains project-related SDLC work. If it does, you MUST start the ` +
-    `observe_session workflow after completing the user's request; the user chooses how to track the work there. ` +
-    `Do not pick a tracking outcome or put the offer off yourself. ` +
+    `observe_session workflow after completing the user's request; it decides the outcome (a ticket or no ticket) ` +
+    `and whether to ask the user. Do not pick an outcome or put the offer off yourself. ` +
     (command
       ? `Record your evaluation by running exactly this command, replacing only the final token: ${command}`
       : `No receipt command is available for this session; do not construct one.`);

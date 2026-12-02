@@ -351,10 +351,10 @@ function freshState(sessionId) {
     //     MCP-side session_observer skill will read the org setting on the
     //     first Stop in this session and the gated path will write
     //     `false` here if the admin has disabled observation.
-    //   - `false` — admin has disabled observation for this org.
-    //     stop-observer.cjs exits silently on subsequent Stops
-    //     without invoking session_observer again (zero MCP
-    //     round-trips for the steady state).
+    //   - `false` — the org isn't asked. Only older servers cause this.
+    //     stop-observer.cjs doesn't offer again, but its silent
+    //     checkpoints keep recording. Current servers record these
+    //     sessions as `logged` instead.
     //   - `true` — admin has explicitly enabled (also the implicit
     //     default when no toggle is set). Same behavior as `null`
     //     for the hook: normal directive on every Stop.
