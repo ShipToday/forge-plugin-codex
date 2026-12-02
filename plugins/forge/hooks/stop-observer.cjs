@@ -136,14 +136,15 @@ async function main() {
   }
   if (state.status === 'dismissed' || state.observation_due) return;
   const turnsSince = state.turn_count - (state.last_observer_turn || 0);
-  // "Keep a record?" is asked at most once a session. A decline and a snooze the
-  // person chose both land here, and neither is re-offered from Stop; a wake
-  // condition they chose is checked per prompt by passive-observation.cjs.
+  // The ticket question is asked at most once a session. A snooze the person
+  // chose lands here (so does a decline saved by an older server), and neither
+  // is re-offered from Stop; a wake condition they chose is checked per prompt
+  // by passive-observation.cjs.
   if (state.status === 'snoozed') return;
   if (state.status || state.observer_blocked || state.observer_fired) return;
   // An observer that already ran this session comes back only after a
   // cooldown, never on the very next Stop. The client never re-arms an offer:
-  // there is no `defer`, and the user's tracking choice is made in the observer.
+  // there is no `defer`, and the outcome is settled in the observer.
   if (state.last_observer_turn != null && turnsSince < CHECKPOINT_INTERVAL) return;
   const active = activeMsFromResolved(resolveSessionRecords(event), Date.parse(state.session_start), now);
   const head = readHeadRef(process.cwd());

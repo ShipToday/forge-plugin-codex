@@ -334,7 +334,7 @@ conversation and current phase**:
 
 → `forge__start_workflow(feature_request, connected_tools, recommendation: true, local_skills: <detected_skills>)`
 
-### Exception 2 — Session observer (passive tracking)
+### Exception 2 — Session observer (work outside a workflow)
 
 #### Codex passive delivery
 
@@ -362,9 +362,11 @@ evaluation only; it neither authorizes nor logs work remotely. If shell
 execution is not permitted, do not bypass the restriction or claim a receipt was
 written. For skip, continue the user's task without starting observation. For
 observe, you MUST start the existing observe_session entry point below once the
-user's requested work is complete; the observer's relayed question is where the
-user chooses how to track it. Do not choose a tracking outcome yourself and do
-not put an eligible offer off — there is no `defer` or `sleep` disposition.
+user's requested work is complete. Its returned instructions decide the outcome:
+the user's answer to the observer's relayed question, or, when the organization
+has that question turned off, the one completion they give you, posted without
+asking. Do not choose an outcome (a ticket or no ticket) yourself and do not put
+an eligible offer off — there is no `defer` or `sleep` disposition.
 These are at-most-once delivery attempts, not instructions to retry on every
 prompt. A previous soft decline must be acknowledged in any returning offer.
 Eligibility numbers describe the queued interval, not additional time spent idle
@@ -375,7 +377,7 @@ naming its wake condition. Wake — start the observe_session entry point below
 once the user's requested work is complete — when the user's current message
 asks Forge to track, or resume tracking, this session, or clearly satisfies
 that condition. If the message asks Forge for something else, handle that
-request and skip the check: their request comes first, and the tracking offer
+request and skip the check: their request comes first, and the ticket offer
 can wait. Otherwise say nothing about it.
 
 For **checkpoint**, read `delivered_checkpoint` and pass only its
@@ -423,12 +425,15 @@ this explicit `workflow: "observe_session"` argument.
 suppresses only the redundant initial offer described above. Otherwise, the hook and client AI may decide
 only whether the conversation contains project-related SDLC work. If it does,
 start `observe_session`; if it does not, skip it. Do not choose, infer, or
-encode a tracking outcome on the user's behalf, and do not replace an eligible
+encode an outcome (a ticket or no ticket) on the user's behalf, and do not replace an eligible
 observation with a client-only `defer`/`sleep` disposition. Link, create,
-ad-hoc logging, snooze, dismissal, and workflow follow-up are user choices
-made through the observer's relayed `needs_input` questions.
+ad-hoc logging, snooze, dismissal, and workflow follow-up come from the
+returned instructions: either the user's answer to a relayed `needs_input`
+question, or, when the organization has that question turned off, the one
+completion the instructions give you, posted without asking.
 
-Follow the returned instructions to present a tracking nudge to the user.
+Follow the returned instructions. When they say to ask nothing and show
+nothing, do exactly that.
 Do NOT classify this as a build/bug/architecture request — it's a passive check.
 
 #### After any workflow completes — read `follow_up`

@@ -839,11 +839,11 @@ function extractCurrentStepSkill(response) {
 // The org-disabled gate is deliberately NOT in this map. It arrives as
 // outcome "observation_disabled" with event_type "observation_skipped" (so
 // the orchestrator suppresses the audit row via the server's gated-completion
-// path) and is handled separately by extractObservationGate below. It must NOT map
-// to a tracking status like "logged": a disabled org is not tracked, and a
-// "logged" status would make stop-observer.cjs fire periodic engineering-time
-// checkpoints for it. The only thing the gate writes is the per-session +
-// cross-session `forge_observation_enabled: false` cache flag.
+// path) and is handled separately by extractObservationGate below. Only older
+// servers send it: current ones record an org with the setting off as `ad_hoc`
+// without asking. The gate writes just the per-session
+// `forge_observation_enabled: false` flag, which stops the offer and keeps
+// stop-observer.cjs recording through its silent checkpoints.
 const OUTCOME_TO_STATUS = {
   ad_hoc: 'logged',
   snoozed: 'snoozed',
@@ -1369,8 +1369,8 @@ async function main() {
     // the rest of THIS session short-circuits (Step 3b in stop-observer.cjs)
     // without re-invoking Forge. The flag is per-session by design: each new
     // session re-checks, so an admin re-enabling the observer is picked up at
-    // the next session start. No tracking status is set — a disabled org is
-    // not tracked. Keyed off outcome (not event_type), so it fires for the
+    // the next session start. No tracking status is set; the flag alone keeps
+    // the silent checkpoints running. Keyed off outcome (not event_type), so it fires for the
     // current `observation_skipped` payload and survives an event_type rename.
     if (extractObservationGate(call)) {
       sessionState.write({ forge_observation_enabled: false });
