@@ -122,10 +122,6 @@ chaining; those examples omit conditional fields for readability.
 
 ### Codex question lifetime
 
-Before presenting a Forge workflow checkpoint, read
-[Workflow checkpoint delivery](references/workflow-checkpoint-delivery.md)
-from this skill's directory and apply its Codex delivery timing.
-
 For fixed choices, prefer supported, permitted native UI. Forge may use a
 negotiated MCP form; after an answered RE-ENTRY, never ask the question again.
 Otherwise use `request_user_input` or `request_user_input_async` only when
@@ -150,6 +146,35 @@ answered. Never re-open it automatically, force Plan mode, probe forbidden
 tools, or poll for a reply. UI cleanup leaves the question pending. Use
 persistent numbered choices when no compatible native control is available
 and host policy permits asking.
+
+### Default-mode workflow checkpoints
+
+For a pending Forge workflow checkpoint in Default mode, use the async picker
+only for a single selection with at least two nonblank labels that are distinct
+when compared without case or surrounding spaces. Before opening it, tell the
+user they can click or reply with the choice number. Submit it once for that
+checkpoint and preserve the question ID, step token, and displayed options.
+
+After acknowledgment, if the checkpoint is still pending, no explicit answer
+has arrived, and there is no independent work left, call the interruptible
+`clock.sleep` tool once with `{"duration_ms": 8000}` before sending another
+message to the user. Proceed to the fallback if the wait is unavailable,
+denied, or fails. Do not restart after an interruption, wait again on a later
+turn, or reopen the picker for the same checkpoint.
+
+An explicit selection or typed answer resumes the same checkpoint. Elapsed
+time, an interruption, a picker closing, and a submission acknowledgment leave
+it pending. Do not post any of these as an answer, a decline, or a cancellation.
+Handle unrelated input without consuming the checkpoint, and follow the existing
+Forge rules if the user explicitly stops or redirects it.
+
+If the turn is ending and the checkpoint is still unanswered, record submission
+using Forge's delivery postback if it has not been recorded. Show the exact
+question and numbered fallback in the final message. Preserve every label,
+description, and the displayed order. Tell the user they can reply with the
+number or their choice. On a later turn, submit only an explicit reply for that
+checkpoint. Use Forge's read-only state lookup if the question ID or options
+are missing from context.
 
 ### Trigger rule — check before calling Forge
 
