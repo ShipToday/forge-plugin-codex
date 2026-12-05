@@ -82,10 +82,8 @@ work. The async picker can close at turn end or timeout: show the same
 numbered recovery choices before ending the turn unless the user has already
 answered. Never re-open it automatically, force Plan mode, probe forbidden
 tools, or keep it alive with sleeps or polling. A resolved UI event can be
-cleanup, not an answer. Do not bypass host policy rejection through another
-tool. When native input is unavailable or prohibited, use persistent numbered
-choices. Other hosts keep their permitted native controls and existing wait
-protocol.
+cleanup, not an answer. If native controls are unavailable or close unanswered,
+show the same numbered choices where host policy permits asking.
 
 ### Asking the admin's decisions
 
@@ -99,14 +97,13 @@ of asking them one by one. Async input takes
 `{questions:[{title,options:[<label strings>]}]}`: its options are
 labels only, so present their descriptions in prose first, and preserve
 every alternative. Make the question the only tool call in that
-response, and wait for the answer. When no compatible permitted tool is
-callable, list the choices as numbered text in one message and wait for
-the answer.
+response, and wait for the answer. Keep the choices in their original order
+when you present a numbered fallback.
 
 Show the complete save or delete proposal before the picker, and perform
-that write only after explicit confirmation of the displayed proposal. An
-acknowledgment or preselected default never authorizes saving or
-deleting. Changes to the proposal require confirmation again.
+that write only after explicit confirmation of the displayed proposal. A
+submission acknowledgment, dismissal, or preselected default supplies no
+confirmation. Changes to the proposal require a new confirmation.
 
 Keep prose for questions with no fixed answers: the Step 2 intake
 ("describe it in your own words"), or asking what to change after the

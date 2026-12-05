@@ -143,11 +143,38 @@ wait for the actual user selection or explicit typed reply before dependent
 work. The async picker can close at turn end or timeout: show the same
 numbered recovery choices before ending the turn unless the user has already
 answered. Never re-open it automatically, force Plan mode, probe forbidden
-tools, or keep it alive with sleeps or polling. A resolved UI event can be
-cleanup, not an answer. Do not bypass host policy rejection through another
-tool. When native input is unavailable or prohibited, use persistent numbered
-choices. Other hosts keep their permitted native controls and existing wait
-protocol.
+tools, or poll for a reply. UI cleanup leaves the question pending. Use
+persistent numbered choices when no compatible native control is available
+and host policy permits asking.
+
+### Default-mode workflow checkpoints
+
+For a pending Forge workflow checkpoint in Default mode, use the async picker
+only for a single selection with at least two nonblank labels that are distinct
+when compared without case or surrounding spaces. Before opening it, tell the
+user they can click or reply with the choice number. Submit it once for that
+checkpoint and preserve the question ID, step token, and displayed options.
+
+After acknowledgment, if the checkpoint is still pending, no explicit answer
+has arrived, and there is no independent work left, call the interruptible
+`clock.sleep` tool once with `{"duration_ms": 8000}` before sending another
+message to the user. Proceed to the fallback if the wait is unavailable,
+denied, or fails. Do not restart after an interruption, wait again on a later
+turn, or reopen the picker for the same checkpoint.
+
+An explicit selection or typed answer resumes the same checkpoint. Elapsed
+time, an interruption, a picker closing, and a submission acknowledgment leave
+it pending. Do not post any of these as an answer, a decline, or a cancellation.
+Handle unrelated input without consuming the checkpoint, and follow the existing
+Forge rules if the user explicitly stops or redirects it.
+
+If the turn is ending and the checkpoint is still unanswered, record submission
+using Forge's delivery postback if it has not been recorded. Show the exact
+question and numbered fallback in the final message. Preserve every label,
+description, and the displayed order. Tell the user they can reply with the
+number or their choice. On a later turn, submit only an explicit reply for that
+checkpoint. Use Forge's read-only state lookup if the question ID or options
+are missing from context.
 
 ### Trigger rule — check before calling Forge
 
@@ -492,8 +519,23 @@ After calling `start_workflow`, Forge returns step-by-step instructions.
 Follow them:
 
 1. Execute each step as instructed
-2. Follow the returned question-delivery instructions. Forge may deliver a native MCP form and return the answered step directly; do not ask the same question again after RE-ENTRY. Otherwise use only a compatible question tool callable and permitted for this question's purpose in the current mode. Use `request_user_input` or `request_user_input_async` under the Codex question lifetime rules above; do not ask permission to use the native UI. Preserve all choices and respect the selected tool's schema. If no compatible permitted native tool is callable, render bounded choices as a numbered list (`1.`, `2.`, `3.`...) and tell the user to enter one number; for multi-select, ask for comma-separated numbers. Keep genuinely open-ended prompts as free text.
-3. A tool submission acknowledgment means submitted, not displayed or answered. Wait for the actual user answer before dependent work. Preserve the question ID, step token, option order and labels. Post the actual answer through the returned `user_answer` path. Never convert dismissal, failure, empty input, an invalid/out-of-range number, or a preselected default into `TBD` or approval. Keep the decision identifiable to the user. Read-only recovery does not re-present; use `question_resume: true` with the returned identity on an explicit resume.
+2. Follow Forge's question-delivery instructions and the Codex question lifetime
+   rules above. When Forge returns an answered RE-ENTRY, continue the step
+   without asking again. For fixed choices, choose a native control that is
+   callable, compatible, and permitted for this question in the current mode.
+   Show the full approval material and any descriptions the picker cannot
+   display before opening it. If no compatible control is available or it
+   closes unanswered, show the same numbered choices where host policy
+   permits asking. Ask for one number for single selection or comma-separated
+   numbers for multiple selections. Keep open-ended prompts as free text.
+3. Treat a submission acknowledgment as a delivery receipt only. Wait for the
+   user's explicit selection or typed reply before dependent work. Preserve
+   the question ID, step token, and the option keys, labels, and order. Use
+   Forge's returned postback instructions to record the actual answer. A
+   dismissal, failure, empty or invalid reply, or preselected default cannot
+   authorize work or supply a placeholder answer. Use read-only recovery to
+   inspect the pending checkpoint. Use `question_resume: true` with the
+   returned identity only when the user explicitly asks to resume delivery.
 4. After completing each step, call `forge__update_state` with the results
    AND the `step_token` from the most recent response (see below)
 5. If Forge returns `needsDisambiguation` or `needsIntentClassification`,
@@ -513,7 +555,8 @@ writes, `apply_patch` and other file edits) — until the user has answered. Eve
 
 - a compatible, permitted user-input tool (`request_user_input` or
   `request_user_input_async`) or a direct user question — relay the pending
-  question; use a numbered reply when no compatible permitted tool is callable
+  question; use a numbered reply if native controls are unavailable or close
+  unanswered and host policy permits asking
 - `forge__update_state` — advance with the user's answer
 - `forge__abandon_workflow` — exit when the workflow no longer applies (see
   below; it is not a way to end a run early)
