@@ -96,6 +96,11 @@ any error message. Keep it short (a few lines).
 
 If you are unsure whether something is sensitive, leave it out.
 
+**Keep Forge's error codes and references.** When a Forge tool failed, keep
+its error code (such as `INTERNAL_ERROR`) and its error reference or Request
+ID (such as `err_…` or `req_…`) in the context. They point the ShipToday team
+to its own log entry and say nothing about the user or their organization.
+
 ## Step 3 — Show the exact payload for review
 
 Render the **exact payload** that will be sent, as plain text, so the user can
