@@ -75,8 +75,8 @@ manifest lives at `.agents/plugins/marketplace.json` and the plugin itself at
 2. **Source**: `ShipToday/forge-plugin-codex`
 3. **Git ref**: `main`
 4. **Sparse paths**: leave blank.
-5. Click **Add marketplace**, then install **Forge** from the `shiptoday`
-   marketplace.
+5. Click **Add marketplace**, then install **Forge by ShipToday** from the
+   `shiptoday` marketplace.
 
 ### From the Codex CLI
 
@@ -84,7 +84,8 @@ manifest lives at `.agents/plugins/marketplace.json` and the plugin itself at
 codex plugin marketplace add ShipToday/forge-plugin-codex
 ```
 
-Then run `/plugins`, open the `shiptoday` marketplace, and install **Forge**.
+Then run `/plugins`, open the `shiptoday` marketplace, and install
+**Forge by ShipToday**.
 
 ### Enable hooks
 
