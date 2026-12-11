@@ -202,11 +202,13 @@ they did not mean Forge by ShipToday, do not ask again about the same kind of
 mention in this conversation. A message that tells you not to use Forge
 ("don't use Forge for this") is not a request for it.
 
-Three things are not new requests, so they need no keyword: an answer to a
+Four things are not new requests, so they need no keyword: an answer to a
 question Forge asked, which continues the run already in progress; a
-`follow_up` the user chose when a workflow completed; and the hook-driven
-entries below (the session observer and its checkpoints), which start on a
-Forge hook directive, not on the user's words.
+`follow_up` the user chose when a workflow completed; a "Do it here" reply to
+the handoff or next-workflow card Forge just had you show (see "Handoffs and
+next-workflow cards" below); and the hook-driven entries below (the session
+observer and its checkpoints), which start on a Forge hook directive, not on
+the user's words.
 
 **Whether the user asked is your call.** No hook reads their words to route,
 approve or block a start.
@@ -495,6 +497,62 @@ conversation normally.
 "the workflow is done — go back to the user's original ask". A selected
 follow-up is an explicit user route; silently ignoring it leaves that choice
 unhonored. Always read `follow_up` before resuming.
+
+#### Handoffs and next-workflow cards
+
+After a run, Forge may offer what comes next: a follow-up workflow an admin
+chose (a **handoff**, which Forge records and which waits on the dashboard's
+Workflows page), or one next workflow the AI suggests when the run points to
+one (nothing is recorded for it). Forge's opening brief and completion reply
+tell you when to show one and give its text. This is how to show it:
+
+- **One card, never a question.** Show a handoff card as Forge wrote it; for an
+  AI suggestion, follow the shape Forge gives. It doesn't
+  count as the closing question, so don't ask anything for it, and never
+  start it yourself: only the person starts it. There is no Dismiss or Not
+  now; closing a host's card tells Forge nothing, and Forge shows each
+  handoff to each person once.
+- **At the end of a run**: the card, then the recap, then at most one closing
+  question, as today. The card comes first because some hosts hide text
+  written before a tool call. Offer **Start in a new session** and **Do it
+  here**, which is a reply. When the run offers nothing of its own, the card
+  can be a handoff already waiting for the person; show it the same way.
+- **When it went to someone else**: Forge sends one line naming who has it.
+  Show it before the recap as written and offer nothing.
+- **At the start of a run**: offer only Start in a new session, and carry on
+  with the run the person asked for. The card holds nothing up.
+- **Do it here**: when the person replies that they want it here, make the
+  `forge__start_workflow` call Forge gave with the card, with
+  `connected_tools` and `repo_remote` as on your earlier calls, and follow the
+  admission proposal it returns. If Forge gave no call (a workflow you picked
+  from the catalog), call `forge__start_workflow` with its id as `workflow`,
+  `classification_complete: true`, and `feature_request` set to the card's
+  prompt.
+
+**Start in a new session** uses the host's own control, with the pickup
+prompt Forge wrote as the new session's prompt. Encode the whole prompt for a
+link (percent-encoding, as `encodeURIComponent` does), so `&`, `#`, `?` and
+spaces arrive intact:
+
+| Host | Start in a new session |
+|------|------------------------|
+| Claude desktop (Code tab) | The app's own suggested-task card: propose the task with the app's start-session tool as your own suggestion, in a fresh session (not a fork of this one), with the pickup prompt as its prompt. The person starts it from the card. |
+| Codex desktop | A link labeled **Forge handoff** to `codex://threads/new?prompt=<encoded prompt>`, which opens a new thread with the prompt for the person to send. |
+| Cursor | A link to `cursor://anysphere.cursor-deeplink/prompt?text=<encoded prompt>`, which opens a chat with the prompt for the person to confirm. |
+| Claude Code in a terminal, and anything else | The plain line with the prompt to copy, or a command such as `claude '<pickup prompt>'`, quoted for the person's shell so nothing in it expands. |
+
+A handoff's pickup prompt names it (`forge, pick up handoff <id>: …`). An AI
+suggestion has no handoff, so its prompt names the workflow, the ticket and
+the request instead (`forge, run <workflow name> for <ticket>: <what to do>`).
+
+**Picking up a handoff.** When the person's message is a pickup prompt, call
+`forge__start_workflow` with `handoff: "<id>"` from the prompt,
+`feature_request` set to the whole prompt, and no `workflow`, then follow the
+admission proposal as for any start. Forge refuses it once someone picked it
+up, it was withdrawn, or it expired, and asks for a retry when it couldn't
+check access: say so in one line and stop. When the person's own run of it is
+still going, Forge says so: continue that run as it says, and don't start it
+again.
 
 ### Exception 3 — Session checkpoint (passive time tracking)
 
