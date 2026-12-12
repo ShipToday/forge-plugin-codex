@@ -197,9 +197,8 @@ function ensureDir() {
 }
 
 // Codex: rename-over on Windows fails with EPERM (EACCES/EBUSY on some
-// filesystems) while another process has the target open — and the two
-// PostToolUse hooks run concurrently on every tool call, so that is common,
-// not rare. A dropped write here silently loses a workflow-completion reset
+// filesystems) while another process has the target open. Parallel tool
+// calls can overlap. A dropped write here silently loses a workflow-completion reset
 // and leaves a stale allowlist enforcing for hours. The contention window is
 // microseconds; retry with a short bounded backoff (≤ ~180 ms total).
 const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
@@ -484,7 +483,7 @@ function cleanupStale() {
         cleanupScopeTurn(path.join(dir, file), now);
         continue;
       }
-      // Codex sidecars expire on the ordinary cleanup window.
+      // Keep expiring legacy .display files left by versions before 2.26.1.
       if (!file.endsWith('.json') && !( !recovery && ['.tmp', '.display', '.attempt'].some(ext => file.endsWith(ext)))) continue;
       const fp = path.join(dir, file);
       try {
