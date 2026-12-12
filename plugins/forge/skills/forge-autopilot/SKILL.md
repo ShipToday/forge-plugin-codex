@@ -986,11 +986,9 @@ Rules:
   has got to.
 - **Render it before anything else in that turn** — before analysis, before
   delegating, before your next tool call.
-- **On first sight, render it even if you think the display hook already did.**
-  Forge's `must-display` hook runs on `PostToolUse`, but hook output is not a
-  reliable proof that the user saw it. The only safe suppression is an exact
-  event id replay that you already rendered in one of your own user-facing
-  messages (see the id rule below).
+- **Show each new block in a user-facing chat message.** Codex relies on
+  your message for progress. Skip a replay only when you already showed
+  the same event ID in this run (see the id rule below).
 - **It is always the parent's job.** These blocks sit OUTSIDE the
   `<<<FORGE_NEXT_STEP>>>` envelope and above `---DELEGATE BELOW---`, so a
   sub-agent never receives one as part of its prompt. If you ARE a sub-agent and

@@ -65,10 +65,8 @@ const QUESTION_TOOL_RE = /(?:^|__|\.)(?:AskUserQuestion|request_user_input(?:_as
  * the actual text payload so the extractors below operate on the
  * response as the orchestrator rendered it.
  *
- * Unlike must-display.cjs, this does NOT follow a bare file path to a reply
- * the host saved to disk. must-display only turns a file into a one-line
- * breadcrumb; here the text becomes authorization state (allowlist, write
- * lock, CHECKPOINT pin), and a path is honoured wherever it points — nothing
+ * Never follow a bare file path to a reply the host saved to disk. The text
+ * becomes authorization state (allowlist, write lock, CHECKPOINT pin). Nothing
  * confines it to the host's own tool-results directory, whose location and
  * hook-payload shape are not verified. A replaced reply is instead handled by
  * the server keeping replies under REPLY_BUDGET_BYTES and by the
