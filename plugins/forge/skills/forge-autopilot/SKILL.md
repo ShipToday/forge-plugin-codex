@@ -534,6 +534,21 @@ tell you when to show one and give its text. This is how to show it:
   `classification_complete: true`, and `feature_request` set to the card's
   prompt.
 
+**Codex desktop.** For each eligible handoff or AI suggestion, call
+`forge__render_handoff_card` once if available, before the recap. Set
+`title` to the workflow name and ticket when present, and `reason` to the
+supplied context and expiry or the one-line reason for an AI suggestion.
+Pass the exact `pickup_prompt` unchanged, including the handoff ID. For an
+AI suggestion use the `forge, run` prompt below without inventing an ID.
+Set `phase` to `start` for an opening brief (only **Start session**) or
+`completion` after a run (**Do it here** and **Start session**).
+Do not repeat a rendered card as text. If the tool or card is unavailable
+or fails, show the original offer with the Codex link below and a prompt to
+copy. Rendering is never a request to start. **Do it here** sends the
+pickup prompt as the person's next message. Match it to that card and
+follow its normal pickup and admission rules. **Start session** only
+prefills a new chat for the person to send.
+
 **Start in a new session** uses the host's own control, with each card's
 pickup prompt as its new session's prompt: one control per card, never one
 for several. Encode the whole prompt for a link (percent-encoding, as
@@ -544,7 +559,7 @@ and the link holds together in Markdown:
 | Host | Start in a new session |
 |------|------------------------|
 | Claude desktop (Code tab) | The app's own suggested-task card, one per handoff: propose each task with the app's start-session tool as your own suggestion, in a fresh session (not a fork of this one), with its pickup prompt as its prompt and the workflow and ticket as its title. The person starts it from the card. |
-| Codex desktop | One link per handoff, labeled **Forge handoff: <workflow name> for <ticket>**, to `codex://threads/new?prompt=<encoded prompt>`, which opens a new thread with the prompt for the person to send. |
+| Codex desktop | Use the interactive card above. If unavailable, link **Forge handoff: <workflow name> for <ticket>** to `codex://threads/new?prompt=<encoded prompt>` and show the same prompt to copy. |
 | Cursor | One link per handoff, labeled the same way, to `cursor://anysphere.cursor-deeplink/prompt?text=<encoded prompt>`, which opens a chat with the prompt for the person to confirm. |
 | Claude Code in a terminal, and anything else | Each prompt on its own line to copy, or a command such as `claude '<pickup prompt>'`, quoted for the person's shell so nothing in it expands. |
 
