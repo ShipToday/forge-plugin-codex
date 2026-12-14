@@ -281,11 +281,13 @@ inheriting normally:
 | Change how much a step asks (Never asks / AI decides / Always asks) | Drawer |
 | Turn one step off, or back on | Drawer |
 | Reset a workflow's policies to the recommended settings | Drawer |
+| Offer another workflow once a run finishes (a handoff) | **After completion**: here (Step 2d) or the drawer; neither makes a copy |
 | Different steps, a different order, or steps that do not exist yet | **Author here** |
 | A process the catalog has no workflow for | **Author here** |
 
-If the intent is only the top three, say so plainly and point them at
-the drawer rather than authoring:
+A handoff never needs a copy of the workflow: Step 2d sets it on its
+own, a Forge workflow included. If the intent is only the top three,
+say so plainly and point them at the drawer rather than authoring:
 
 > "That's a per-step setting — you can change it on the Workflows page
 > without making your own copy of <workflow name>, which keeps it
@@ -296,6 +298,98 @@ Then ask the admin to choose "Change it on the Workflows page" or
 describes. Ask; do not decide for them. An admin who wants their own
 copy is entitled to one — the point is that they should be choosing
 it, not arriving at it because authoring was the only path offered.
+
+### Step 2d: A step in this workflow, or another workflow after it?
+
+Whenever the admin describes work that comes after the main job ("then
+run a PR review", "once it's done, hand it to QA", "after that, trigger
+the release workflow", "kick off X when this finishes"), decide which of
+two things they mean, then have them confirm it. Do this for any
+workflow and any follow-on work, while drafting a new workflow or
+editing one. Never turn it into a step without asking.
+
+- **A step** runs inside this run, in the same session, as part of the
+  same job. The run isn't finished until the step is done.
+- **A follow-up workflow** (the workflow's **After completion** setting)
+  is a separate run of another workflow, offered once a run of this one
+  finishes. Forge records it as a handoff and offers it to the person
+  who ran it, to a named person, or to a team, and they start it when
+  they're ready, in the same chat or a new one. Forge never starts it on
+  its own. It has its own steps, questions and record.
+
+Lean towards a **follow-up workflow** when most of these hold:
+
+- the work is what another workflow in the catalog does: the admin
+  names it, or describes its job;
+- it is a job of its own, with its own result, that someone could also
+  run on its own;
+- someone else should do it, or it can wait until later;
+- the admin's words describe a hand-over: "trigger", "hand off", "kick
+  off", "pass it to", "then run the X workflow".
+
+Lean towards a **step** when most of these hold:
+
+- it needs this run's results in the same session (the changes just
+  made, a draft still on screen);
+- it must happen before the run counts as done, every time;
+- no workflow in the catalog does it, and it isn't worth one of its own;
+- the same person does it straight away.
+
+Say these limits when they bear on the choice:
+
+- A follow-up starts with the ticket and the original request. It does
+  not receive the run's other results, such as the pull requests it
+  opened. If the follow-up needs them to start, say so: the person
+  points it at them when they start it, or the work fits better as a
+  step.
+- A follow-up is offered once per finished run, not once per item the
+  run produced: a run that opens three pull requests hands off one run
+  of the follow-up, not three.
+- A workflow has at most three follow-ups.
+- Follow-ups need the Team plan. When `caller.team_scope_available` is
+  `false`, say the plan doesn't include them and offer the step instead.
+
+Propose your reading with your recommendation first, and ask who picks
+it up in the same question call when a compatible, permitted tool is
+callable (see How to ask the admin), otherwise as numbered choices in
+one message:
+
+- **Follow-on**: "Should "<workflow name>" be a step in this workflow,
+  or its own run offered once this one finishes?" Offer "Hand off after
+  the run (Recommended)" (a separate <workflow name> run, offered when
+  this one finishes; the person starts it) or "Add it as a step" (runs
+  inside this workflow, right after <previous step>, every time).
+- **Offered to**: "If it's handed off, who should be offered it?" Offer
+  "Whoever ran it" (shown to the person who ran this workflow when the
+  run finishes), a team by name (offered to that team; anyone on it can
+  start it) or "Me" (offered to you, whoever ran it).
+
+A blocking `request_user_input` question takes two or three options,
+so offer "Whoever ran it", the team that fits best and "Me", and let
+a typed answer cover any other team.
+
+Take team options from `caller.teams`. "Whoever ran it" is
+`{ "audience": "runner" }`, a team is `{ "audience": "team", "team_id":
+<its id> }`, and "Me" is `{ "audience": "user", "user_id":
+caller.userId }`. For anyone else, Forge needs their account id, which
+you can't look up: set the rest here and tell the admin to choose that
+person on the Workflows page. If the admin skips either question,
+don't ask again: draft your recommended reading, offered to whoever ran
+it, and mark it in the draft as not confirmed yet. The draft check
+(Step 5) and the Save question (Step 8) are where the admin confirms or
+changes it, so a skip never saves anything on its own.
+
+A follow-up must be a workflow in the catalog (`workflows[].id`) that
+its audience can run, and never this workflow itself. If the follow-on
+work matches no workflow, it is a step, or a workflow to author first.
+
+On a hand-off, the draft gets an **After completion** entry instead of
+a step: a new workflow carries it in its definition, and an existing
+one, a Forge workflow included, takes it on its own without a copy of
+its steps (Step 9). It replaces the workflow's whole list, so when
+editing, read the current list from `forge__get_workflow`
+(`after_completion.follow_ups`) and keep the follow-ups the admin
+wants.
 
 ## Step 3: Match intent against the catalog you already fetched
 
@@ -345,6 +439,12 @@ without a second skill lookup.
 Keep the response's `workflow.edition`. An edit to this baseline is
 saved as step changes against it (Step 9), so you never have to send
 the whole workflow back.
+
+For an admin, the response also carries
+`workflow.after_completion`: the follow-ups offered when a run finishes
+(`follow_ups`, each with its workflow and who it goes to), and `source`,
+the scope it comes from. Show it with the baseline, and use Step 2d for
+any change to it.
 
 If `forge__get_workflow` is not available in your environment, stop
 and ask the admin to enumerate the existing steps before drafting.
@@ -893,6 +993,12 @@ Show the final structured plan — workflow fields, ordered `steps`
 as Step 4's *Present the proposal in plain language* says: a new skill
 is described, not pasted.
 
+When the draft sets After completion (Step 2d), list it after the
+steps, in plain words: "When a run finishes, Forge offers <workflow
+name> to <whoever ran it / team name / you>. They start it; Forge
+doesn't." Say it once per follow-up, so the admin sees it is not a
+step.
+
 Then state what saving does, in your own words, before the question.
 Which statement is true depends on what the save creates — the same
 override-or-new distinction Step 2c and Step 3b draw. A workflow id
@@ -1046,6 +1152,38 @@ or when most steps change. A long new workflow can be saved short, then
 extended with `insert` changes in a few saves, each using the `edition`
 the previous save returned.
 
+### Setting After completion
+
+A follow-up the admin confirmed in Step 2d is saved as the workflow's
+`after_completion` field, never as a step. Its `field_schema` entry
+gives the shape:
+
+```json
+{ "mode": "workflow", "follow_ups": [ { "workflow_id": "<catalog workflow id>", "audience": "runner" } ] }
+```
+
+- **A new workflow, or any full save**: put it in `workflow` beside the
+  other fields.
+- **An existing workflow where only this changes**, a Forge workflow
+  included: send `{ "workflow": { "id": "...", "team_name": "...",
+  "after_completion": { ... } }, "step_changes": [] }`, with the
+  `base_edition` from your read, so a change made since is not
+  overwritten (`changed_since_read`: read again and check the list). It
+  makes no copy of the workflow's steps: it is the same setting as the
+  Workflows page drawer. A team can set it only on a workflow it has
+  its own version of.
+- **Together with step changes**: put it in `workflow` beside them.
+- The list replaces the one saved: send every follow-up to keep.
+  `{ "mode": "ai_decides" }` sets no follow-up (the AI may suggest a
+  next workflow when a run points to one), and `null` clears this
+  scope's own choice so it follows the parent's.
+- Leave it out to keep it as it is. Sent back unchanged as
+  `forge__get_workflow` reported it, it is also kept as it is. To
+  change it, send only `mode` and `follow_ups`: a changed copy that
+  still names where it came from (`source`) is refused.
+
+The reply's `after_completion` repeats what was set.
+
 ### Step 9a: Surface any soft warnings
 
 When the success response also includes a `warnings: [...]` array, the
@@ -1102,8 +1240,11 @@ envelope, explain it plainly and offer to adjust:
 |---------------------------|------------------------------------------------|-------------------------------------------|
 | `admin_required`          | Caller is not an org admin                     | STOP — not recoverable in this session     |
 | `invalid_request`         | Payload failed schema validation               | Show `field` (and `step_index` if present), fix the value, retry. For `new_skills.needs`: replace each id in `unknown_needs` with one from `available_needs`, and for each `{ capability, requires }` entry in `missing_prerequisites`, add the `requires` category to that skill's `needs`. For `new_skills.consumes` / `new_skills.produces`: replace each id in `unknown_capabilities` with one from `authorable_capabilities`, or drop the declaration. Show the admin any changed reads before retrying. |
-| `team_not_in_org`         | Team scope but the supplied `team_id` does not belong to the caller's org | Pick a team in your own org, or use org scope |
-| `entitlement_required`    | Team scope, but the org's plan doesn't include team workflows | Say so plainly and offer to save for the whole org; don't retry the team |
+| `team_not_in_org`         | Team scope, or a follow-up's team, but the supplied `team_id` does not belong to the caller's org | Pick a team in your own org, or use org scope |
+| `entitlement_required`    | Team scope, or an After completion follow-up (`field: "workflow.after_completion"`), but the org's plan doesn't include it | Say so plainly. For team scope, offer to save for the whole org; for a follow-up, offer the work as a step or leave After completion as it is. Don't retry unchanged |
+| `workflow_unavailable`    | A follow-up isn't a workflow its audience can run: switched off, admins-only for a member, or not one that team can run | Tell the admin which, and offer to pick another workflow or audience, or switch the workflow on from the Workflows page first. Nothing was saved |
+| `not_a_member`            | A follow-up names a person who isn't in the org | Ask who should get it instead |
+| `membership_check_failed` | Forge couldn't check the org's members just now | Try the same save again shortly; nothing was saved |
 | `team_not_found`          | `team_name` did not match any team in the org  | Show `available_teams` and ask which to use |
 | `team_store_unavailable`  | `team_name` used but team store is not wired   | Ask the admin to pass `team_id` directly  |
 | `duplicate_id`            | Workflow or skill id already exists            | Rename and retry                          |
