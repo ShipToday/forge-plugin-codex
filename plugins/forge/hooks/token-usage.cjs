@@ -13,8 +13,8 @@
  *     5m+1h) / output + model_name. Never a pre-weighted number; weighting is
  *     applied at read on the server.
  *   - **Per-tool adapters** — Claude Code reads `transcript_path` + per-turn
- *     `message.usage` (+ `subagents/agent-*.jsonl`); Codex reads its
- *     `rollout-*.jsonl`; Cursor exposes no token usage today → null.
+ *     `message.usage` (+ sub-agent and Workflow agent transcripts); Codex
+ *     reads its `rollout-*.jsonl`; Cursor exposes no token usage today → null.
  *   - **Cumulative snapshot** — we re-derive the session total from the whole
  *     transcript each checkpoint. The read side takes latest-per-session, so a
  *     missed checkpoint never under-counts and a re-emitted one never
@@ -211,10 +211,46 @@ function readJsonl(filePath) {
   return readJsonlEx(filePath).records;
 }
 
+/** Append every `agent-*.jsonl` in one directory; true if any was truncated. */
+function appendAgentRecords(dir, records) {
+  let truncated = false;
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.startsWith('agent-') || !f.endsWith('.jsonl')) continue;
+    const sub = readJsonlEx(path.join(dir, f));
+    for (const rec of sub.records) records.push(rec);
+    truncated = truncated || sub.truncated;
+  }
+  return truncated;
+}
+
+/**
+ * Workflow agents write one level down, in `workflows/<runId>/`. An unreadable
+ * run is skipped: it must not cost the session its other records.
+ */
+function appendWorkflowRecords(subDir, records) {
+  const root = path.join(subDir, 'workflows');
+  let runs;
+  try {
+    runs = fs.readdirSync(root);
+  } catch {
+    return false; // no Workflow run in this session
+  }
+  let truncated = false;
+  for (const run of runs) {
+    try {
+      truncated = appendAgentRecords(path.join(root, run), records) || truncated;
+    } catch {
+      // Not a run folder, or unreadable.
+    }
+  }
+  return truncated;
+}
+
 /**
  * Collect ALL parsed transcript records for a Claude Code session — the main
- * transcript plus any sub-agent transcripts in
- * `<transcript_dir>/subagents/agent-*.jsonl` — as a single flat array.
+ * transcript plus its sub-agent transcripts in `subagents/agent-*.jsonl` and
+ * its Workflow agent transcripts in `subagents/workflows/<runId>/agent-*.jsonl`
+ * — as a single flat array.
  *
  * The on-disk sub-agent layout is Claude-Code-version-dependent (NFR: "treat
  * the subagents/ path as version-fragile"). Two layouts seen in the wild:
@@ -244,13 +280,8 @@ function collectClaudeRecordsEx(transcriptPath) {
   for (const subDir of subDirCandidates) {
     try {
       if (!fs.existsSync(subDir) || !fs.statSync(subDir).isDirectory()) continue;
-      for (const f of fs.readdirSync(subDir)) {
-        if (f.startsWith('agent-') && f.endsWith('.jsonl')) {
-          const sub = readJsonlEx(path.join(subDir, f));
-          for (const rec of sub.records) records.push(rec);
-          truncated = truncated || sub.truncated;
-        }
-      }
+      truncated = appendAgentRecords(subDir, records) || truncated;
+      truncated = appendWorkflowRecords(subDir, records) || truncated;
       break; // first matching layout wins — don't double-read across layouts
     } catch {
       // Unreadable candidate — try the next; main-agent records stay valid.
