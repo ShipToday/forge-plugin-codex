@@ -13,8 +13,8 @@
  *     5m+1h) / output + model_name. Never a pre-weighted number; weighting is
  *     applied at read on the server.
  *   - **Per-tool adapters** — Claude Code reads `transcript_path` + per-turn
- *     `message.usage` (+ `subagents/agent-*.jsonl`); Codex reads its
- *     `rollout-*.jsonl`; Cursor exposes no token usage today → null.
+ *     `message.usage` (+ sub-agent and Workflow agent transcripts); Codex
+ *     reads its own and spawned threads' rollouts; Cursor exposes no token usage today → null.
  *   - **Cumulative snapshot** — we re-derive the session total from the whole
  *     transcript each checkpoint. The read side takes latest-per-session, so a
  *     missed checkpoint never under-counts and a re-emitted one never
@@ -23,7 +23,8 @@
  *     caller; token capture must NEVER crash the hook or block the session
  *     (NFR: error handling / observability).
  *
- * Pure-ish: only reads local files. No network, no external deps.
+ * Local files only, including a small cache of agent counters for compressed
+ * rollouts on older runtimes. No network, no external deps.
  *
  * ── Codex build localization ─────────────────────────────────────────────
  * This copy ships in the Codex plugin. resolveSessionRecords() is FIXED to
@@ -39,6 +40,8 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { sessionThreads } = require('./codex-threads.cjs');
+const { decompress, compressedMember, cachedAgent, rememberAgent } = require('./codex-compression.cjs');
 
 // Guard against pathological transcripts: cap bytes read per file so a
 // runaway log can't add perceptible delay to the checkpoint turn (NFR:
@@ -63,6 +66,11 @@ const MAX_TRANSCRIPT_BYTES = 32 * 1024 * 1024;
  * (`usage.cache_creation.ephemeral_5m_input_tokens` / `ephemeral_1h_…`) and
  * the flat `cache_creation_input_tokens` (older transcripts) — flat counts
  * land in `cacheCreationFlat` so the read side can mark them approximate.
+ *
+ * `session` is the session that made the request. A fork copies the earlier
+ * replies into its own transcript and rewrites `sessionId`; Claude Code keeps
+ * the original in `requestSessionId` (seen since 2.1.337, absent in 2.1.312).
+ * Some older copies kept the original `sessionId` instead.
  */
 function groupByRequest(records) {
   const groups = new Map();
@@ -78,7 +86,7 @@ function groupByRequest(records) {
       usage.cache_creation_input_tokens, usage.output_tokens].some(isCount)) continue;
     const key = rec.requestId || message.id || `__anon_${anon++}`;
     const g = groups.get(key) ||
-      { input: 0, cacheRead: 0, output: 0, cc5m: 0, cc1h: 0, ccFlat: 0, model: null };
+      { input: 0, cacheRead: 0, output: 0, cc5m: 0, cc1h: 0, ccFlat: 0, model: null, session: null };
     // Per-field MAX within a request (streaming snapshots grow monotonically).
     g.input = Math.max(g.input, toInt(usage.input_tokens));
     g.cacheRead = Math.max(g.cacheRead, toInt(usage.cache_read_input_tokens));
@@ -90,6 +98,7 @@ function groupByRequest(records) {
       g.ccFlat = Math.max(g.ccFlat, toInt(usage.cache_creation_input_tokens));
     }
     if (message.model) g.model = message.model;
+    g.session = rec.requestSessionId || g.session || rec.sessionId || null;
     groups.set(key, g);
   }
   return groups;
@@ -120,11 +129,17 @@ function accumulateClaudeUsage(records, acc) {
  * `model_name`. Each request's tokens belong wholly to its own model; the
  * orchestrator later writes one token_usage row per model so the read side
  * can weight each slice with its own price profile.
+ *
+ * Requests copied from another session get their own bucket, with that
+ * session's id in `sessionId`. The original owns them: the server counts them
+ * once whether the original, the fork or several forks report them.
  */
-function accumulateClaudeUsageByModel(records, byModelMap) {
+function accumulateClaudeUsageByModel(records, byModelMap, currentSessionId = null) {
   for (const g of groupByRequest(records).values()) {
     const model = g.model || '__unknown__';
-    const acc = byModelMap.get(model) || freshAcc();
+    const copiedFrom = currentSessionId && g.session !== currentSessionId ? g.session : null;
+    const key = copiedFrom ? `${model} ${copiedFrom}` : model;
+    const acc = byModelMap.get(key) || freshAcc();
     acc.input += g.input;
     acc.cacheRead += g.cacheRead;
     acc.output += g.output;
@@ -132,7 +147,8 @@ function accumulateClaudeUsageByModel(records, byModelMap) {
     acc.cacheCreation1h += g.cc1h;
     acc.cacheCreationFlat += g.ccFlat;
     acc.modelName = model === '__unknown__' ? null : model;
-    byModelMap.set(model, acc);
+    if (copiedFrom) acc.sessionId = copiedFrom;
+    byModelMap.set(key, acc);
   }
   return byModelMap;
 }
@@ -157,20 +173,25 @@ function byModelList(byModelMap) {
  * `truncated` flag lets active-time.cjs fall back to wall-clock when it
  * can't prove window-start coverage.
  */
-function visitJsonl(filePath, visit) {
+function visitJsonl(filePath, visit, byteLimit = MAX_TRANSCRIPT_BYTES, fromStart = false) {
   let raw;
   let truncated = false;
   try {
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) return { truncated: false, malformed: false };
+    if (filePath.endsWith('.zst')) {
+      raw = decompress(filePath, byteLimit);
+      if (!raw) return { truncated: false, malformed: false };
+      return visitLines(raw, visit, false);
+    }
     const fd = fs.openSync(filePath, 'r');
     try {
-      const len = Math.min(stat.size, MAX_TRANSCRIPT_BYTES);
-      truncated = stat.size > MAX_TRANSCRIPT_BYTES;
+      const len = Math.min(stat.size, byteLimit);
+      truncated = stat.size > byteLimit;
       const buf = Buffer.allocUnsafe(len);
       // Read the TAIL when the file exceeds the cap — recent turns carry the
       // freshest cumulative usage and the active model.
-      const position = truncated ? stat.size - len : 0;
+      const position = truncated && !fromStart ? stat.size - len : 0;
       const bytesRead = fs.readSync(fd, buf, 0, len, position);
       raw = buf.toString('utf8', 0, bytesRead);
     } finally {
@@ -179,6 +200,10 @@ function visitJsonl(filePath, visit) {
   } catch {
     return { truncated: false, malformed: false };
   }
+  return visitLines(raw, visit, truncated);
+}
+
+function visitLines(raw, visit, truncated) {
   let malformed = false;
   for (let start = 0; start < raw.length;) {
     const newline = raw.indexOf('\n', start);
@@ -211,10 +236,46 @@ function readJsonl(filePath) {
   return readJsonlEx(filePath).records;
 }
 
+/** Append every `agent-*.jsonl` in one directory; true if any was truncated. */
+function appendAgentRecords(dir, records) {
+  let truncated = false;
+  for (const f of fs.readdirSync(dir)) {
+    if (!f.startsWith('agent-') || !f.endsWith('.jsonl')) continue;
+    const sub = readJsonlEx(path.join(dir, f));
+    for (const rec of sub.records) records.push(rec);
+    truncated = truncated || sub.truncated;
+  }
+  return truncated;
+}
+
+/**
+ * Workflow agents write one level down, in `workflows/<runId>/`. An unreadable
+ * run is skipped: it must not cost the session its other records.
+ */
+function appendWorkflowRecords(subDir, records) {
+  const root = path.join(subDir, 'workflows');
+  let runs;
+  try {
+    runs = fs.readdirSync(root);
+  } catch {
+    return false; // no Workflow run in this session
+  }
+  let truncated = false;
+  for (const run of runs) {
+    try {
+      truncated = appendAgentRecords(path.join(root, run), records) || truncated;
+    } catch {
+      // Not a run folder, or unreadable.
+    }
+  }
+  return truncated;
+}
+
 /**
  * Collect ALL parsed transcript records for a Claude Code session — the main
- * transcript plus any sub-agent transcripts in
- * `<transcript_dir>/subagents/agent-*.jsonl` — as a single flat array.
+ * transcript plus its sub-agent transcripts in `subagents/agent-*.jsonl` and
+ * its Workflow agent transcripts in `subagents/workflows/<runId>/agent-*.jsonl`
+ * — as a single flat array.
  *
  * The on-disk sub-agent layout is Claude-Code-version-dependent (NFR: "treat
  * the subagents/ path as version-fragile"). Two layouts seen in the wild:
@@ -244,13 +305,8 @@ function collectClaudeRecordsEx(transcriptPath) {
   for (const subDir of subDirCandidates) {
     try {
       if (!fs.existsSync(subDir) || !fs.statSync(subDir).isDirectory()) continue;
-      for (const f of fs.readdirSync(subDir)) {
-        if (f.startsWith('agent-') && f.endsWith('.jsonl')) {
-          const sub = readJsonlEx(path.join(subDir, f));
-          for (const rec of sub.records) records.push(rec);
-          truncated = truncated || sub.truncated;
-        }
-      }
+      truncated = appendAgentRecords(subDir, records) || truncated;
+      truncated = appendWorkflowRecords(subDir, records) || truncated;
       break; // first matching layout wins — don't double-read across layouts
     } catch {
       // Unreadable candidate — try the next; main-agent records stay valid.
@@ -270,12 +326,12 @@ function collectClaudeRecords(transcriptPath) {
  *
  * @returns {object|null} raw components + modelName, or null when nothing parseable.
  */
-function captureClaudeFromRecords(records) {
+function captureClaudeFromRecords(records, currentSessionId = null) {
   if (!records || !records.length) return null;
   const acc = freshAcc();
   const byModelMap = new Map();
   accumulateClaudeUsage(records, acc);                 // combined (back-compat fields)
-  accumulateClaudeUsageByModel(records, byModelMap);   // per-model attribution
+  accumulateClaudeUsageByModel(records, byModelMap, currentSessionId); // per-model attribution
   if (!byModelMap.size) return null;
   return { ...acc, byModel: byModelList(byModelMap) };
 }
@@ -286,38 +342,115 @@ function captureClaude(transcriptPath) {
   return captureClaudeFromRecords(collectClaudeRecords(transcriptPath));
 }
 
-/**
- * Codex adapter (records-based core) — OpenAI rollout records. `token_count`
- * events are CUMULATIVE, so we take the LAST event rather than summing.
- * OpenAI reports `input` as the grand total INCLUDING cached input AND cache
- * writes (both ⊆ input), so the un-cached input is `input - cached - writes`.
- * Writes (`cache_write_input_tokens`, rollouts since openai/codex#33454,
- * 2026-07) land in `cacheCreation5m`: OpenAI has one write rate and no TTL
- * split, and the server price sheet carries that rate in both columns.
- *
- * @returns {object|null}
- */
-function captureCodexFromRecords(records) {
+const CODEX_FIELDS = ['input_tokens', 'cached_input_tokens', 'cache_write_input_tokens', 'output_tokens'];
+
+function measuredUsage(rec) {
+  const tc = extractCodexTokenCount(rec);
+  if (!tc || !CODEX_FIELDS.some(key => isCount(tc[key]))) return null;
+  // A context estimate can have a positive total but no measured breakdown.
+  const lastTotal = (rec.payload || rec).info?.last_token_usage?.total_tokens;
+  const context = [tc.total_tokens, lastTotal].some(n => isCount(n) && Number(n) > 0);
+  if (context && CODEX_FIELDS.every(key => toInt(tc[key]) === 0)) return null;
+  return tc;
+}
+
+// Forks can copy entire turns, including turn_context, and rewrite every
+// record timestamp at once. Codex UUIDv7 turn IDs retain the original
+// creation time in their first 48 bits. A turn older than the child is copied.
+const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function forkStart(id) {
+  let ownTurn = false;
+  let first;
+  return {
+    visit(rec) {
+      if (first) return;
+      if (rec?.type === 'turn_context' || rec?.payload?.type === 'turn_context') {
+        const turn = (rec.payload || rec).turn_id;
+        ownTurn = !UUID_V7.test(id) || !UUID_V7.test(turn) ||
+          turn.slice(0, 13).toLowerCase() >= id.slice(0, 13).toLowerCase();
+      }
+      if (ownTurn && measuredUsage(rec)) first = rec;
+    },
+    get first() { return first; },
+  };
+}
+
+// The first own cumulative count minus its last call is the inherited
+// balance. A later call would also subtract earlier work by this agent.
+function forkBaseline(first) {
+  const info = (first?.payload || first)?.info;
+  const total = info?.total_token_usage;
+  const call = info?.last_token_usage;
+  if (!total || !call) return null;
+  const baseline = {};
+  for (const key of CODEX_FIELDS) {
+    // Older rollouts can omit cache fields entirely.
+    if (key.startsWith('cache') && total[key] == null && call[key] == null) {
+      baseline[key] = 0;
+      continue;
+    }
+    if (!isCount(total[key]) || !isCount(call[key]) || Number(total[key]) < Number(call[key])) return null;
+    baseline[key] = toInt(total[key]) - toInt(call[key]);
+  }
+  return baseline;
+}
+
+function truncatedBaseline(entry, root, prefixBytes, tail) {
+  const cached = cachedAgent(root, entry.file);
+  if (cached?.id === entry.id && cached.parent === entry.parent &&
+      CODEX_FIELDS.every(k => Number.isSafeInteger(cached.baseline?.[k]) && cached.baseline[k] >= 0)) {
+    return cached.baseline;
+  }
+  const head = forkStart(entry.id);
+  visitJsonl(entry.file, head.visit, prefixBytes, true);
+  if (head.first) return forkBaseline(head.first);
+  // Large copied histories can push the first call well past the prefix.
+  // With monotone counters, total == last proves no inherited balance.
+  // A positive difference in a tail alone cannot establish the baseline.
+  const candidate = forkBaseline(tail.first);
+  return candidate && CODEX_FIELDS.every(k => candidate[k] === 0) ? candidate : null;
+}
+
+// Token counts are cumulative within one thread. Use the last measured
+// breakdown, net of any inherited counters, and its rollout's model.
+function captureCodexThread(entry, resolved, limit, root, budget) {
+  if (entry.snapshot) return entry.snapshot;
+  const prefixBytes = Math.min(1024 * 1024, Math.floor(limit / 4));
   let last = null;
   let modelName = null;
-  for (const rec of records || []) {
+  const start = entry.fork && forkStart(entry.id);
+  function visit(rec) {
     const m = extractCodexModel(rec);
     if (m) modelName = m;
-
-    const tc = extractCodexTokenCount(rec);
-    if (!tc) continue;
-    const counts = [tc.input_tokens, tc.cached_input_tokens, tc.cache_write_input_tokens, tc.output_tokens];
-    if (!counts.some(isCount)) continue;
-
-    // Context-limit markers and local context estimates can carry only a
-    // positive token total. Keep the previous measured breakdown in that case.
-    const lastTotal = (rec.payload || rec).info?.last_token_usage?.total_tokens;
-    const hasContextTotal = [tc.total_tokens, lastTotal].some(total => isCount(total) && Number(total) > 0);
-    if (hasContextTotal && counts.every(count => toInt(count) === 0)) continue;
-
-    last = tc;
+    if (start) start.visit(rec);
+    const measured = measuredUsage(rec);
+    if (measured) last = measured;
+  }
+  let status = resolved;
+  let stamp;
+  if (entry.file === resolved.rolloutPath) {
+    for (const record of resolved.records) visit(record);
+  } else if (entry.file.endsWith('.zst')) {
+    const member = compressedMember(root, entry, budget);
+    if (!member.raw) return member.snapshot;
+    stamp = member.stamp;
+    status = visitLines(member.raw, visit, false);
+  } else {
+    const split = entry.fork && fs.statSync(entry.file).size > limit;
+    status = visitJsonl(entry.file, visit, split ? limit - prefixBytes : limit);
   }
   if (!last) return null;
+  let baseline;
+  if (entry.fork) {
+    baseline = status.truncated ? truncatedBaseline(entry, root, prefixBytes, start) : forkBaseline(start.first);
+    if (!baseline) return null;
+    last = { ...last };
+    for (const key of CODEX_FIELDS) {
+      const inherited = baseline[key];
+      if (toInt(last[key]) < inherited) return null;
+      last[key] = toInt(last[key]) - inherited;
+    }
+  }
   // OpenAI reports `input_tokens` as the TOTAL prompt INCLUDING cached input
   // and cache writes (both ⊆ input, unlike Claude's separate buckets). Store
   // un-cached input only, or read-time weighting double-counts the
@@ -328,20 +461,63 @@ function captureCodexFromRecords(records) {
   const acc = freshAcc();
   acc.input = Math.max(0, totalInput - cached - writes);
   acc.cacheRead = cached;
+  // OpenAI has a single write rate, without a TTL split.
   acc.cacheCreation5m = writes;
   // reasoning_output ⊆ output_tokens, so output already includes it — no
   // separate column needed.
   acc.output = toInt(last.output_tokens);
   acc.modelName = modelName;
-  // Codex is single-model per session — emit a one-element byModel so the
-  // orchestrator's per-model write path is uniform across adapters.
-  return { ...acc, byModel: [acc] };
+  rememberAgent(root, entry, acc, stamp, baseline);
+  return acc;
+}
+
+function codexSessionsRoot() {
+  return path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions');
+}
+
+// A spawned thread has its own cumulative counters. Reuse the calling
+// thread's records and discard each other thread's records as we visit it.
+function captureCodexSession(resolved) {
+  const root = codexSessionsRoot();
+  let threads;
+  try { threads = sessionThreads(resolved, root); }
+  catch { threads = []; }
+  if (threads === null) return null; // automatic review
+  if (!threads.length) threads.push({ file: resolved.rolloutPath });
+
+  // Reserve a fair tail for every plain member (including its fork probe).
+  // Compressed frames need a full decode and share the remaining budget.
+  const allowance = 4 * MAX_TRANSCRIPT_BYTES;
+  const limit = Math.min(MAX_TRANSCRIPT_BYTES, Math.floor(allowance / Math.max(1, threads.length - 1)));
+  const plain = threads.filter(t => t.file !== resolved.rolloutPath && !t.file.endsWith('.zst'));
+  const budget = { remaining: allowance - plain.length * limit, perFile: MAX_TRANSCRIPT_BYTES };
+  const total = freshAcc();
+  const models = new Map();
+  for (const entry of threads) {
+    const own = entry.file === resolved.rolloutPath;
+    let snapshot;
+    try {
+      snapshot = captureCodexThread(entry, resolved, limit, root, budget);
+    } catch { continue; }
+    // A short sibling tail may lose the model. An unnamed bucket would
+    // duplicate usage that the caller's larger tail already attributed.
+    if (!snapshot || (!own && !snapshot.modelName)) continue;
+    const model = snapshot.modelName;
+    if (!models.has(model)) models.set(model, { ...freshAcc(), modelName: model });
+    const bucket = models.get(model);
+    for (const key of ['input', 'cacheRead', 'cacheCreation5m', 'output']) {
+      bucket[key] += snapshot[key];
+      total[key] += snapshot[key];
+    }
+  }
+  if (!models.size) return null;
+  total.modelName = models.keys().next().value;
+  return { ...total, byModel: byModelList(models) };
 }
 
 /** Path-based wrapper (kept for tests / direct callers). */
 function captureCodex(rolloutPath) {
-  if (!rolloutPath) return null;
-  return captureCodexFromRecords(readJsonl(rolloutPath));
+  return captureTokenUsageFromResolved(readCodexRollout(rolloutPath));
 }
 
 /**
@@ -406,7 +582,7 @@ function resolveCodexRolloutPath(event) {
   const sessionId = event.session_id;
   if (!sessionId) return null;
   try {
-    const sessionsRoot = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions');
+    const sessionsRoot = codexSessionsRoot();
     for (let i = 0; i < 3; i++) {
       const d = new Date(Date.now() - i * 24 * 60 * 60 * 1000);
       const dir = path.join(
@@ -462,7 +638,7 @@ function resolveSessionRecords(event) {
 function readCodexRollout(rollout) {
   if (!rollout) return null;
   const result = readJsonlEx(rollout);
-  return result.records.length ? { kind: 'codex', ...result } : null;
+  return result.records.length ? { kind: 'codex', rolloutPath: rollout, ...result } : null;
 }
 
 /**
@@ -477,8 +653,8 @@ function captureTokenUsageFromResolved(resolved) {
   try {
     if (!resolved) return null;
     return resolved.kind === 'codex'
-      ? captureCodexFromRecords(resolved.records)
-      : captureClaudeFromRecords(resolved.records);
+      ? captureCodexSession(resolved)
+      : captureClaudeFromRecords(resolved.records, resolved.sessionId);
   } catch {
     return null; // never throw into the hook
   }

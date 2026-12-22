@@ -782,6 +782,8 @@ async function main() {
           cache_creation_flat: m.cacheCreationFlat,
           output: m.output,
           model_name: m.modelName,
+          // Usage a fork copied from another session belongs to that session.
+          ...(m.sessionId ? { client_session_id: m.sessionId } : {}),
         }));
         changed = true;
       }
