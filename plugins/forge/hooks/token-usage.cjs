@@ -23,7 +23,8 @@
  *     caller; token capture must NEVER crash the hook or block the session
  *     (NFR: error handling / observability).
  *
- * Pure-ish: only reads local files. No network, no external deps.
+ * Local files only, including a small cache of agent counters for compressed
+ * rollouts on older runtimes. No network, no external deps.
  *
  * ── Codex build localization ─────────────────────────────────────────────
  * This copy ships in the Codex plugin. resolveSessionRecords() is FIXED to
@@ -40,6 +41,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { sessionThreads } = require('./codex-threads.cjs');
+const { decompress, compressedMember, rememberAgent } = require('./codex-compression.cjs');
 
 // Guard against pathological transcripts: cap bytes read per file so a
 // runaway log can't add perceptible delay to the checkpoint turn (NFR:
@@ -158,12 +160,17 @@ function byModelList(byModelMap) {
  * `truncated` flag lets active-time.cjs fall back to wall-clock when it
  * can't prove window-start coverage.
  */
-function visitJsonl(filePath, visit, byteLimit = MAX_TRANSCRIPT_BYTES) {
+function visitJsonl(filePath, visit, byteLimit = MAX_TRANSCRIPT_BYTES, fromStart = false) {
   let raw;
   let truncated = false;
   try {
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) return { truncated: false, malformed: false };
+    if (filePath.endsWith('.zst')) {
+      raw = decompress(filePath, byteLimit);
+      if (!raw) return { truncated: false, malformed: false };
+      return visitLines(raw, visit, false);
+    }
     const fd = fs.openSync(filePath, 'r');
     try {
       const len = Math.min(stat.size, byteLimit);
@@ -171,7 +178,7 @@ function visitJsonl(filePath, visit, byteLimit = MAX_TRANSCRIPT_BYTES) {
       const buf = Buffer.allocUnsafe(len);
       // Read the TAIL when the file exceeds the cap — recent turns carry the
       // freshest cumulative usage and the active model.
-      const position = truncated ? stat.size - len : 0;
+      const position = truncated && !fromStart ? stat.size - len : 0;
       const bytesRead = fs.readSync(fd, buf, 0, len, position);
       raw = buf.toString('utf8', 0, bytesRead);
     } finally {
@@ -180,6 +187,10 @@ function visitJsonl(filePath, visit, byteLimit = MAX_TRANSCRIPT_BYTES) {
   } catch {
     return { truncated: false, malformed: false };
   }
+  return visitLines(raw, visit, truncated);
+}
+
+function visitLines(raw, visit, truncated) {
   let malformed = false;
   for (let start = 0; start < raw.length;) {
     const newline = raw.indexOf('\n', start);
@@ -318,38 +329,80 @@ function captureClaude(transcriptPath) {
   return captureClaudeFromRecords(collectClaudeRecords(transcriptPath));
 }
 
-/**
- * One Codex thread, from already parsed records or a bounded file visitor. `token_count`
- * events are CUMULATIVE, so we take the LAST event rather than summing.
- * OpenAI reports `input` as the grand total INCLUDING cached input AND cache
- * writes (both ⊆ input), so the un-cached input is `input - cached - writes`.
- * Writes (`cache_write_input_tokens`, rollouts since openai/codex#33454,
- * 2026-07) land in `cacheCreation5m`: OpenAI has one write rate and no TTL
- * split, and the server price sheet carries that rate in both columns.
- *
- * @returns {object|null}
- */
-function captureCodexThread(read) {
+const CODEX_FIELDS = ['input_tokens', 'cached_input_tokens', 'cache_write_input_tokens', 'output_tokens'];
+
+function measuredUsage(rec) {
+  const tc = extractCodexTokenCount(rec);
+  if (!tc || !CODEX_FIELDS.some(key => isCount(tc[key]))) return null;
+  // A context estimate can have a positive total but no measured breakdown.
+  const lastTotal = (rec.payload || rec).info?.last_token_usage?.total_tokens;
+  const context = [tc.total_tokens, lastTotal].some(n => isCount(n) && Number(n) > 0);
+  if (context && CODEX_FIELDS.every(key => toInt(tc[key]) === 0)) return null;
+  return tc;
+}
+
+// Legacy forks can copy the parent's events before their first turn context,
+// then start their own cumulative counters at the parent's balance. Derive
+// that balance from the first own measurement, never the first tail record.
+function forkBaseline(first) {
+  const info = (first?.payload || first)?.info;
+  const total = info?.total_token_usage;
+  const call = info?.last_token_usage;
+  if (!total || !call) return null;
+  const baseline = {};
+  for (const key of CODEX_FIELDS) {
+    // Older rollouts can omit cache fields entirely.
+    if (key.startsWith('cache') && total[key] == null && call[key] == null) continue;
+    if (!isCount(total[key]) || !isCount(call[key]) || Number(total[key]) < Number(call[key])) return null;
+    baseline[key] = toInt(total[key]) - toInt(call[key]);
+  }
+  return baseline;
+}
+
+// Token counts are cumulative within one thread. Use the last measured
+// breakdown, net of any inherited counters, and its rollout's model.
+function captureCodexThread(entry, resolved, limit, root, budget) {
+  if (entry.snapshot) return entry.snapshot;
+  const prefixBytes = Math.min(1024 * 1024, Math.floor(limit / 4));
   let last = null;
   let modelName = null;
-  read(rec => {
+  let context = false;
+  let first = null;
+  function observeStart(rec) {
+    if (rec?.type === 'turn_context' || rec?.payload?.type === 'turn_context') context = true;
+    if (context && !first && measuredUsage(rec)) first = rec;
+  }
+  function visit(rec, truncated) {
     const m = extractCodexModel(rec);
     if (m) modelName = m;
-
-    const tc = extractCodexTokenCount(rec);
-    if (!tc) return;
-    const counts = [tc.input_tokens, tc.cached_input_tokens, tc.cache_write_input_tokens, tc.output_tokens];
-    if (!counts.some(isCount)) return;
-
-    // Context-limit markers and local context estimates can carry only a
-    // positive token total. Keep the previous measured breakdown in that case.
-    const lastTotal = (rec.payload || rec).info?.last_token_usage?.total_tokens;
-    const hasContextTotal = [tc.total_tokens, lastTotal].some(total => isCount(total) && Number(total) > 0);
-    if (hasContextTotal && counts.every(count => toInt(count) === 0)) return;
-
-    last = tc;
-  });
+    if (entry.fork && !truncated && !first) observeStart(rec);
+    const measured = measuredUsage(rec);
+    if (measured) last = measured;
+  }
+  let status = resolved;
+  let stamp;
+  if (entry.file === resolved.rolloutPath) {
+    for (const record of resolved.records) visit(record, resolved.truncated);
+  } else if (entry.file.endsWith('.zst')) {
+    const member = compressedMember(root, entry, budget);
+    if (!member.raw) return member.snapshot;
+    stamp = member.stamp;
+    status = visitLines(member.raw, visit, false);
+  } else {
+    const split = entry.fork && fs.statSync(entry.file).size > limit;
+    status = visitJsonl(entry.file, visit, split ? limit - prefixBytes : limit);
+  }
   if (!last) return null;
+  if (entry.fork) {
+    if (status.truncated) visitJsonl(entry.file, observeStart, prefixBytes, true);
+    const baseline = forkBaseline(first);
+    if (!baseline) return null;
+    last = { ...last };
+    for (const [key, inherited] of Object.entries(baseline)) {
+      if (toInt(last[key]) < inherited) return null;
+      last[key] = toInt(last[key]) - inherited;
+    }
+  }
   // OpenAI reports `input_tokens` as the TOTAL prompt INCLUDING cached input
   // and cache writes (both ⊆ input, unlike Claude's separate buckets). Store
   // un-cached input only, or read-time weighting double-counts the
@@ -360,11 +413,13 @@ function captureCodexThread(read) {
   const acc = freshAcc();
   acc.input = Math.max(0, totalInput - cached - writes);
   acc.cacheRead = cached;
+  // OpenAI has a single write rate, without a TTL split.
   acc.cacheCreation5m = writes;
   // reasoning_output ⊆ output_tokens, so output already includes it — no
   // separate column needed.
   acc.output = toInt(last.output_tokens);
   acc.modelName = modelName;
+  rememberAgent(root, entry, acc, stamp);
   return acc;
 }
 
@@ -375,25 +430,30 @@ function codexSessionsRoot() {
 // A spawned thread has its own cumulative counters. Reuse the calling
 // thread's records and discard each other thread's records as we visit it.
 function captureCodexSession(resolved) {
-  const own = captureCodexThread(visit => resolved.records.forEach(visit));
-  let files;
-  try { files = sessionThreads(resolved, codexSessionsRoot()); }
-  catch { files = []; }
-  if (files === null) return null; // automatic review
-  if (files.length < 2) return own && { ...own, byModel: [own] };
+  const root = codexSessionsRoot();
+  let threads;
+  try { threads = sessionThreads(resolved, root); }
+  catch { threads = []; }
+  if (threads === null) return null; // automatic review
+  if (!threads.length) threads.push({ file: resolved.rolloutPath });
 
-  // Bound extra reads even for a large fan-out. Each additional thread gets
-  // a tail, so one large log cannot consume the whole 128 MiB allowance.
-  const tailBytes = Math.min(MAX_TRANSCRIPT_BYTES, Math.floor(4 * MAX_TRANSCRIPT_BYTES / (files.length - 1)));
+  // Reserve a fair tail for every plain member (including its fork probe).
+  // Compressed frames need a full decode and share the remaining budget.
+  const allowance = 4 * MAX_TRANSCRIPT_BYTES;
+  const limit = Math.min(MAX_TRANSCRIPT_BYTES, Math.floor(allowance / Math.max(1, threads.length - 1)));
+  const plain = threads.filter(t => t.file !== resolved.rolloutPath && !t.file.endsWith('.zst'));
+  const budget = { remaining: allowance - plain.length * limit, perFile: MAX_TRANSCRIPT_BYTES };
   const total = freshAcc();
   const models = new Map();
-  for (const file of files) {
+  for (const entry of threads) {
+    const own = entry.file === resolved.rolloutPath;
     let snapshot;
     try {
-      snapshot = file === resolved.rolloutPath ? own
-        : captureCodexThread(visit => visitJsonl(file, visit, tailBytes));
+      snapshot = captureCodexThread(entry, resolved, limit, root, budget);
     } catch { continue; }
-    if (!snapshot) continue;
+    // A short sibling tail may lose the model. An unnamed bucket would
+    // duplicate usage that the caller's larger tail already attributed.
+    if (!snapshot || (!own && !snapshot.modelName)) continue;
     const model = snapshot.modelName;
     if (!models.has(model)) models.set(model, { ...freshAcc(), modelName: model });
     const bucket = models.get(model);

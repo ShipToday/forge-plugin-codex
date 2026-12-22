@@ -4,11 +4,13 @@
 // verification must keep using the calling thread's original transcript.
 const fs = require('fs');
 const path = require('path');
+const { decompress, cachedAgent } = require('./codex-compression.cjs');
 
 const HEADER_LIMIT = 256 * 1024;
 const MAX_CANDIDATES = 2048;
 
 function readHeader(file, buffer) {
+  if (file.endsWith('.zst')) return decompress(file, HEADER_LIMIT, true);
   const fd = fs.openSync(file, 'r');
   try {
     let used = 0;
@@ -34,7 +36,7 @@ function thread(record, file) {
   const sub = meta.source?.subagent;
   const parent = sub?.thread_spawn?.parent_thread_id;
   if (sub && !(typeof parent === 'string' && parent)) return null;
-  return { id: meta.id, parent, file };
+  return { id: meta.id, parent, file, fork: !!(parent && meta.forked_from_id) };
 }
 
 function entries(dir) {
@@ -43,10 +45,10 @@ function entries(dir) {
 }
 
 // Newest first. A resumed parent can have children months after it started.
-// Skip entire older subtrees unless the caller is itself a helper.
+// Helpers and continuation segments can have relatives in older folders.
 function* candidates(dir, earliest, depth = 0) {
   const names = entries(dir).filter(e => depth === 3
-    ? e.isFile() && /^rollout-.*\.jsonl$/.test(e.name)
+    ? e.isFile() && /^rollout-.*\.jsonl(?:\.zst)?$/.test(e.name)
     : e.isDirectory() && (depth === 0 ? /^\d{4}$/ : /^\d{2}$/).test(e.name));
   for (const name of names.map(e => e.name).sort().reverse()) {
     if (earliest && depth < 3 && name < earliest[depth]) break;
@@ -67,7 +69,8 @@ function sessionThreads(resolved, sessionsRoot) {
   const own = thread(header, ownFile);
   if (!own) return [];
   const relative = path.relative(sessionsRoot, path.dirname(ownFile));
-  const earliest = !own.parent && /^\d{4}[\\/]\d{2}[\\/]\d{2}$/.test(relative)
+  const segment = header.payload.history_base || /_[\da-f-]+\.jsonl$/i.test(path.basename(ownFile));
+  const earliest = !own.parent && !segment && /^\d{4}[\\/]\d{2}[\\/]\d{2}$/.test(relative)
     ? relative.split(path.sep) : null;
   const threads = new Map([[own.id, own]]);
   const children = new Map();
@@ -75,10 +78,14 @@ function sessionThreads(resolved, sessionsRoot) {
   for (const file of candidates(sessionsRoot, earliest)) {
     if (file === ownFile) continue;
     if (remaining-- <= 0) break;
-    try {
-      const entry = thread(readHeader(file, buffer), file);
-      if (entry && !threads.has(entry.id)) threads.set(entry.id, entry);
-    } catch { /* Missing, partial, oversized or unreadable header. */ }
+    let entry;
+    try { entry = thread(readHeader(file, buffer), file); }
+    catch { /* Missing, partial, oversized or unreadable header. */ }
+    if (!entry && file.endsWith('.zst')) entry = cachedAgent(sessionsRoot, file);
+    if (!entry) continue;
+    const previous = threads.get(entry.id);
+    // Prefer a live rollout over its compressed twin during rotation.
+    if (!previous || (previous !== own && previous.file === file + '.zst')) threads.set(entry.id, entry);
   }
   for (const entry of threads.values()) {
     if (!entry.parent) continue;
@@ -90,7 +97,7 @@ function sessionThreads(resolved, sessionsRoot) {
   let root = own;
   const seen = new Set();
   while (root.parent) {
-    if (seen.has(root.id) || !threads.has(root.parent)) return [];
+    if (seen.has(root.id) || !threads.has(root.parent)) return [own];
     seen.add(root.id);
     root = threads.get(root.parent);
   }
@@ -98,7 +105,7 @@ function sessionThreads(resolved, sessionsRoot) {
   for (const entry of members) {
     for (const child of children.get(entry.id) || []) members.push(child);
   }
-  return members.map(entry => entry.file);
+  return members;
 }
 
 module.exports = { sessionThreads };
