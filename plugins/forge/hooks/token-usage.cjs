@@ -14,7 +14,7 @@
  *     applied at read on the server.
  *   - **Per-tool adapters** — Claude Code reads `transcript_path` + per-turn
  *     `message.usage` (+ sub-agent and Workflow agent transcripts); Codex
- *     reads its `rollout-*.jsonl`; Cursor exposes no token usage today → null.
+ *     reads its own and spawned threads' rollouts; Cursor exposes no token usage today → null.
  *   - **Cumulative snapshot** — we re-derive the session total from the whole
  *     transcript each checkpoint. The read side takes latest-per-session, so a
  *     missed checkpoint never under-counts and a re-emitted one never
@@ -39,6 +39,7 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { sessionThreads } = require('./codex-threads.cjs');
 
 // Guard against pathological transcripts: cap bytes read per file so a
 // runaway log can't add perceptible delay to the checkpoint turn (NFR:
@@ -157,7 +158,7 @@ function byModelList(byModelMap) {
  * `truncated` flag lets active-time.cjs fall back to wall-clock when it
  * can't prove window-start coverage.
  */
-function visitJsonl(filePath, visit) {
+function visitJsonl(filePath, visit, byteLimit = MAX_TRANSCRIPT_BYTES) {
   let raw;
   let truncated = false;
   try {
@@ -165,8 +166,8 @@ function visitJsonl(filePath, visit) {
     if (!stat.isFile()) return { truncated: false, malformed: false };
     const fd = fs.openSync(filePath, 'r');
     try {
-      const len = Math.min(stat.size, MAX_TRANSCRIPT_BYTES);
-      truncated = stat.size > MAX_TRANSCRIPT_BYTES;
+      const len = Math.min(stat.size, byteLimit);
+      truncated = stat.size > byteLimit;
       const buf = Buffer.allocUnsafe(len);
       // Read the TAIL when the file exceeds the cap — recent turns carry the
       // freshest cumulative usage and the active model.
@@ -318,7 +319,7 @@ function captureClaude(transcriptPath) {
 }
 
 /**
- * Codex adapter (records-based core) — OpenAI rollout records. `token_count`
+ * One Codex thread, from already parsed records or a bounded file visitor. `token_count`
  * events are CUMULATIVE, so we take the LAST event rather than summing.
  * OpenAI reports `input` as the grand total INCLUDING cached input AND cache
  * writes (both ⊆ input), so the un-cached input is `input - cached - writes`.
@@ -328,26 +329,26 @@ function captureClaude(transcriptPath) {
  *
  * @returns {object|null}
  */
-function captureCodexFromRecords(records) {
+function captureCodexThread(read) {
   let last = null;
   let modelName = null;
-  for (const rec of records || []) {
+  read(rec => {
     const m = extractCodexModel(rec);
     if (m) modelName = m;
 
     const tc = extractCodexTokenCount(rec);
-    if (!tc) continue;
+    if (!tc) return;
     const counts = [tc.input_tokens, tc.cached_input_tokens, tc.cache_write_input_tokens, tc.output_tokens];
-    if (!counts.some(isCount)) continue;
+    if (!counts.some(isCount)) return;
 
     // Context-limit markers and local context estimates can carry only a
     // positive token total. Keep the previous measured breakdown in that case.
     const lastTotal = (rec.payload || rec).info?.last_token_usage?.total_tokens;
     const hasContextTotal = [tc.total_tokens, lastTotal].some(total => isCount(total) && Number(total) > 0);
-    if (hasContextTotal && counts.every(count => toInt(count) === 0)) continue;
+    if (hasContextTotal && counts.every(count => toInt(count) === 0)) return;
 
     last = tc;
-  }
+  });
   if (!last) return null;
   // OpenAI reports `input_tokens` as the TOTAL prompt INCLUDING cached input
   // and cache writes (both ⊆ input, unlike Claude's separate buckets). Store
@@ -364,15 +365,51 @@ function captureCodexFromRecords(records) {
   // separate column needed.
   acc.output = toInt(last.output_tokens);
   acc.modelName = modelName;
-  // Codex is single-model per session — emit a one-element byModel so the
-  // orchestrator's per-model write path is uniform across adapters.
-  return { ...acc, byModel: [acc] };
+  return acc;
+}
+
+function codexSessionsRoot() {
+  return path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions');
+}
+
+// A spawned thread has its own cumulative counters. Reuse the calling
+// thread's records and discard each other thread's records as we visit it.
+function captureCodexSession(resolved) {
+  const own = captureCodexThread(visit => resolved.records.forEach(visit));
+  let files;
+  try { files = sessionThreads(resolved, codexSessionsRoot()); }
+  catch { files = []; }
+  if (files === null) return null; // automatic review
+  if (files.length < 2) return own && { ...own, byModel: [own] };
+
+  // Bound extra reads even for a large fan-out. Each additional thread gets
+  // a tail, so one large log cannot consume the whole 128 MiB allowance.
+  const tailBytes = Math.min(MAX_TRANSCRIPT_BYTES, Math.floor(4 * MAX_TRANSCRIPT_BYTES / (files.length - 1)));
+  const total = freshAcc();
+  const models = new Map();
+  for (const file of files) {
+    let snapshot;
+    try {
+      snapshot = file === resolved.rolloutPath ? own
+        : captureCodexThread(visit => visitJsonl(file, visit, tailBytes));
+    } catch { continue; }
+    if (!snapshot) continue;
+    const model = snapshot.modelName;
+    if (!models.has(model)) models.set(model, { ...freshAcc(), modelName: model });
+    const bucket = models.get(model);
+    for (const key of ['input', 'cacheRead', 'cacheCreation5m', 'output']) {
+      bucket[key] += snapshot[key];
+      total[key] += snapshot[key];
+    }
+  }
+  if (!models.size) return null;
+  total.modelName = models.keys().next().value;
+  return { ...total, byModel: byModelList(models) };
 }
 
 /** Path-based wrapper (kept for tests / direct callers). */
 function captureCodex(rolloutPath) {
-  if (!rolloutPath) return null;
-  return captureCodexFromRecords(readJsonl(rolloutPath));
+  return captureTokenUsageFromResolved(readCodexRollout(rolloutPath));
 }
 
 /**
@@ -437,7 +474,7 @@ function resolveCodexRolloutPath(event) {
   const sessionId = event.session_id;
   if (!sessionId) return null;
   try {
-    const sessionsRoot = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions');
+    const sessionsRoot = codexSessionsRoot();
     for (let i = 0; i < 3; i++) {
       const d = new Date(Date.now() - i * 24 * 60 * 60 * 1000);
       const dir = path.join(
@@ -493,7 +530,7 @@ function resolveSessionRecords(event) {
 function readCodexRollout(rollout) {
   if (!rollout) return null;
   const result = readJsonlEx(rollout);
-  return result.records.length ? { kind: 'codex', ...result } : null;
+  return result.records.length ? { kind: 'codex', rolloutPath: rollout, ...result } : null;
 }
 
 /**
@@ -508,7 +545,7 @@ function captureTokenUsageFromResolved(resolved) {
   try {
     if (!resolved) return null;
     return resolved.kind === 'codex'
-      ? captureCodexFromRecords(resolved.records)
+      ? captureCodexSession(resolved)
       : captureClaudeFromRecords(resolved.records);
   } catch {
     return null; // never throw into the hook
