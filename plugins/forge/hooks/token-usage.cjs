@@ -66,6 +66,11 @@ const MAX_TRANSCRIPT_BYTES = 32 * 1024 * 1024;
  * (`usage.cache_creation.ephemeral_5m_input_tokens` / `ephemeral_1h_…`) and
  * the flat `cache_creation_input_tokens` (older transcripts) — flat counts
  * land in `cacheCreationFlat` so the read side can mark them approximate.
+ *
+ * `session` is the session that made the request. A fork copies the earlier
+ * replies into its own transcript and rewrites `sessionId`; Claude Code keeps
+ * the original in `requestSessionId` (seen since 2.1.337, absent in 2.1.312).
+ * Some older copies kept the original `sessionId` instead.
  */
 function groupByRequest(records) {
   const groups = new Map();
@@ -81,7 +86,7 @@ function groupByRequest(records) {
       usage.cache_creation_input_tokens, usage.output_tokens].some(isCount)) continue;
     const key = rec.requestId || message.id || `__anon_${anon++}`;
     const g = groups.get(key) ||
-      { input: 0, cacheRead: 0, output: 0, cc5m: 0, cc1h: 0, ccFlat: 0, model: null };
+      { input: 0, cacheRead: 0, output: 0, cc5m: 0, cc1h: 0, ccFlat: 0, model: null, session: null };
     // Per-field MAX within a request (streaming snapshots grow monotonically).
     g.input = Math.max(g.input, toInt(usage.input_tokens));
     g.cacheRead = Math.max(g.cacheRead, toInt(usage.cache_read_input_tokens));
@@ -93,6 +98,7 @@ function groupByRequest(records) {
       g.ccFlat = Math.max(g.ccFlat, toInt(usage.cache_creation_input_tokens));
     }
     if (message.model) g.model = message.model;
+    g.session = rec.requestSessionId || g.session || rec.sessionId || null;
     groups.set(key, g);
   }
   return groups;
@@ -123,11 +129,17 @@ function accumulateClaudeUsage(records, acc) {
  * `model_name`. Each request's tokens belong wholly to its own model; the
  * orchestrator later writes one token_usage row per model so the read side
  * can weight each slice with its own price profile.
+ *
+ * Requests copied from another session get their own bucket, with that
+ * session's id in `sessionId`. The original owns them: the server counts them
+ * once whether the original, the fork or several forks report them.
  */
-function accumulateClaudeUsageByModel(records, byModelMap) {
+function accumulateClaudeUsageByModel(records, byModelMap, currentSessionId = null) {
   for (const g of groupByRequest(records).values()) {
     const model = g.model || '__unknown__';
-    const acc = byModelMap.get(model) || freshAcc();
+    const copiedFrom = currentSessionId && g.session !== currentSessionId ? g.session : null;
+    const key = copiedFrom ? `${model} ${copiedFrom}` : model;
+    const acc = byModelMap.get(key) || freshAcc();
     acc.input += g.input;
     acc.cacheRead += g.cacheRead;
     acc.output += g.output;
@@ -135,7 +147,8 @@ function accumulateClaudeUsageByModel(records, byModelMap) {
     acc.cacheCreation1h += g.cc1h;
     acc.cacheCreationFlat += g.ccFlat;
     acc.modelName = model === '__unknown__' ? null : model;
-    byModelMap.set(model, acc);
+    if (copiedFrom) acc.sessionId = copiedFrom;
+    byModelMap.set(key, acc);
   }
   return byModelMap;
 }
@@ -313,12 +326,12 @@ function collectClaudeRecords(transcriptPath) {
  *
  * @returns {object|null} raw components + modelName, or null when nothing parseable.
  */
-function captureClaudeFromRecords(records) {
+function captureClaudeFromRecords(records, currentSessionId = null) {
   if (!records || !records.length) return null;
   const acc = freshAcc();
   const byModelMap = new Map();
   accumulateClaudeUsage(records, acc);                 // combined (back-compat fields)
-  accumulateClaudeUsageByModel(records, byModelMap);   // per-model attribution
+  accumulateClaudeUsageByModel(records, byModelMap, currentSessionId); // per-model attribution
   if (!byModelMap.size) return null;
   return { ...acc, byModel: byModelList(byModelMap) };
 }
@@ -641,7 +654,7 @@ function captureTokenUsageFromResolved(resolved) {
     if (!resolved) return null;
     return resolved.kind === 'codex'
       ? captureCodexSession(resolved)
-      : captureClaudeFromRecords(resolved.records);
+      : captureClaudeFromRecords(resolved.records, resolved.sessionId);
   } catch {
     return null; // never throw into the hook
   }
