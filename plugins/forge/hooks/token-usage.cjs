@@ -41,7 +41,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { sessionThreads } = require('./codex-threads.cjs');
-const { decompress, compressedMember, rememberAgent } = require('./codex-compression.cjs');
+const { decompress, compressedMember, cachedAgent, rememberAgent } = require('./codex-compression.cjs');
 
 // Guard against pathological transcripts: cap bytes read per file so a
 // runaway log can't add perceptible delay to the checkpoint turn (NFR:
@@ -341,9 +341,29 @@ function measuredUsage(rec) {
   return tc;
 }
 
-// Legacy forks can copy the parent's events before their first turn context,
-// then start their own cumulative counters at the parent's balance. Derive
-// that balance from the first own measurement, never the first tail record.
+// Forks can copy entire turns, including turn_context, and rewrite every
+// record timestamp at once. Codex UUIDv7 turn IDs retain the original
+// creation time in their first 48 bits. A turn older than the child is copied.
+const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function forkStart(id) {
+  let ownTurn = false;
+  let first;
+  return {
+    visit(rec) {
+      if (first) return;
+      if (rec?.type === 'turn_context' || rec?.payload?.type === 'turn_context') {
+        const turn = (rec.payload || rec).turn_id;
+        ownTurn = !UUID_V7.test(id) || !UUID_V7.test(turn) ||
+          turn.slice(0, 13).toLowerCase() >= id.slice(0, 13).toLowerCase();
+      }
+      if (ownTurn && measuredUsage(rec)) first = rec;
+    },
+    get first() { return first; },
+  };
+}
+
+// The first own cumulative count minus its last call is the inherited
+// balance. A later call would also subtract earlier work by this agent.
 function forkBaseline(first) {
   const info = (first?.payload || first)?.info;
   const total = info?.total_token_usage;
@@ -352,11 +372,30 @@ function forkBaseline(first) {
   const baseline = {};
   for (const key of CODEX_FIELDS) {
     // Older rollouts can omit cache fields entirely.
-    if (key.startsWith('cache') && total[key] == null && call[key] == null) continue;
+    if (key.startsWith('cache') && total[key] == null && call[key] == null) {
+      baseline[key] = 0;
+      continue;
+    }
     if (!isCount(total[key]) || !isCount(call[key]) || Number(total[key]) < Number(call[key])) return null;
     baseline[key] = toInt(total[key]) - toInt(call[key]);
   }
   return baseline;
+}
+
+function truncatedBaseline(entry, root, prefixBytes, tail) {
+  const cached = cachedAgent(root, entry.file);
+  if (cached?.id === entry.id && cached.parent === entry.parent &&
+      CODEX_FIELDS.every(k => Number.isSafeInteger(cached.baseline?.[k]) && cached.baseline[k] >= 0)) {
+    return cached.baseline;
+  }
+  const head = forkStart(entry.id);
+  visitJsonl(entry.file, head.visit, prefixBytes, true);
+  if (head.first) return forkBaseline(head.first);
+  // Large copied histories can push the first call well past the prefix.
+  // With monotone counters, total == last proves no inherited balance.
+  // A positive difference in a tail alone cannot establish the baseline.
+  const candidate = forkBaseline(tail.first);
+  return candidate && CODEX_FIELDS.every(k => candidate[k] === 0) ? candidate : null;
 }
 
 // Token counts are cumulative within one thread. Use the last measured
@@ -366,23 +405,18 @@ function captureCodexThread(entry, resolved, limit, root, budget) {
   const prefixBytes = Math.min(1024 * 1024, Math.floor(limit / 4));
   let last = null;
   let modelName = null;
-  let context = false;
-  let first = null;
-  function observeStart(rec) {
-    if (rec?.type === 'turn_context' || rec?.payload?.type === 'turn_context') context = true;
-    if (context && !first && measuredUsage(rec)) first = rec;
-  }
-  function visit(rec, truncated) {
+  const start = entry.fork && forkStart(entry.id);
+  function visit(rec) {
     const m = extractCodexModel(rec);
     if (m) modelName = m;
-    if (entry.fork && !truncated && !first) observeStart(rec);
+    if (start) start.visit(rec);
     const measured = measuredUsage(rec);
     if (measured) last = measured;
   }
   let status = resolved;
   let stamp;
   if (entry.file === resolved.rolloutPath) {
-    for (const record of resolved.records) visit(record, resolved.truncated);
+    for (const record of resolved.records) visit(record);
   } else if (entry.file.endsWith('.zst')) {
     const member = compressedMember(root, entry, budget);
     if (!member.raw) return member.snapshot;
@@ -393,12 +427,13 @@ function captureCodexThread(entry, resolved, limit, root, budget) {
     status = visitJsonl(entry.file, visit, split ? limit - prefixBytes : limit);
   }
   if (!last) return null;
+  let baseline;
   if (entry.fork) {
-    if (status.truncated) visitJsonl(entry.file, observeStart, prefixBytes, true);
-    const baseline = forkBaseline(first);
+    baseline = status.truncated ? truncatedBaseline(entry, root, prefixBytes, start) : forkBaseline(start.first);
     if (!baseline) return null;
     last = { ...last };
-    for (const [key, inherited] of Object.entries(baseline)) {
+    for (const key of CODEX_FIELDS) {
+      const inherited = baseline[key];
       if (toInt(last[key]) < inherited) return null;
       last[key] = toInt(last[key]) - inherited;
     }
@@ -419,7 +454,7 @@ function captureCodexThread(entry, resolved, limit, root, budget) {
   // separate column needed.
   acc.output = toInt(last.output_tokens);
   acc.modelName = modelName;
-  rememberAgent(root, entry, acc, stamp);
+  rememberAgent(root, entry, acc, stamp, baseline);
   return acc;
 }
 

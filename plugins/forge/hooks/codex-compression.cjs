@@ -61,19 +61,21 @@ function decompress(file, limit, headerOnly = false) {
 // below the server's high-water mark masks new spend on the same model.
 function cachePath(root, file) {
   const key = crypto.createHash('sha256').update(path.resolve(file).replace(/\.zst$/, '')).digest('hex');
-  return path.join(root, '..', 'cache', 'forge-token-usage-v1', key + '.json');
+  // Earlier snapshots could include copied parent turns.
+  return path.join(root, '..', 'cache', 'forge-token-usage-v2', key + '.json');
 }
 
 function cachedAgent(root, file) {
   try {
     const name = cachePath(root, file);
     if (fs.statSync(name).size > 4096) return null;
-    const { id, parent, snapshot, stamp } = JSON.parse(fs.readFileSync(name, 'utf8'));
-    if (typeof id !== 'string' || !id || typeof parent !== 'string' || !parent ||
-        typeof snapshot?.modelName !== 'string' || !snapshot.modelName ||
+    const { id, parent, snapshot, stamp, baseline, failedLimit } = JSON.parse(fs.readFileSync(name, 'utf8'));
+    if (typeof id !== 'string' || !id || typeof parent !== 'string' || !parent) return null;
+    if (snapshot === null && Number.isSafeInteger(failedLimit)) return { id, parent, file, stamp, failedLimit };
+    if (typeof snapshot?.modelName !== 'string' || !snapshot.modelName ||
         !['input', 'cacheRead', 'cacheCreation5m', 'output'].every(k =>
           Number.isSafeInteger(snapshot[k]) && snapshot[k] >= 0)) return null;
-    return { id, parent, file, snapshot, stamp };
+    return { id, parent, file, snapshot, stamp, baseline, failedLimit };
   } catch { return null; }
 }
 
@@ -81,11 +83,12 @@ function cachedAgent(root, file) {
 // immutable frames so later checkpoints can spend that budget on the rest.
 function compressedMember(root, entry, budget) {
   const cached = cachedAgent(root, entry.file);
-  const snapshot = cached?.id === entry.id && cached.parent === entry.parent ? cached.snapshot : null;
+  const matches = cached?.id === entry.id && cached.parent === entry.parent;
+  const snapshot = matches ? cached.snapshot || null : null;
   const stat = fs.statSync(entry.file);
   const stamp = [stat.size, stat.mtimeMs, stat.ctimeMs].join('-');
-  if (snapshot && cached.stamp === stamp) return { snapshot };
   const limit = Math.min(budget.remaining, budget.perFile);
+  if (matches && cached.stamp === stamp && (!cached.failedLimit || cached.failedLimit >= limit)) return { snapshot };
   if (!limit || stat.size > limit) return { snapshot };
   budget.remaining -= limit;
   try {
@@ -93,17 +96,26 @@ function compressedMember(root, entry, budget) {
     if (!raw) return { snapshot };
     budget.remaining += limit - Math.max(stat.size, Buffer.byteLength(raw));
     return { raw, stamp };
-  } catch { return { snapshot }; }
+  } catch (err) {
+    // The decoder already spent this budget. Skip the same failed expansion
+    // on later checkpoints unless the file changes or more room is available.
+    if (err.code === 'ERR_BUFFER_TOO_LARGE') {
+      rememberAgent(root, entry, snapshot, stamp, cached?.baseline, limit);
+    }
+    return { snapshot };
+  }
 }
 
-function rememberAgent(root, { id, parent, file }, snapshot, stamp) {
-  if (!parent || !snapshot.modelName) return;
+function rememberAgent(root, { id, parent, file }, snapshot, stamp, baseline, failedLimit) {
+  if (!parent || (!snapshot?.modelName && !failedLimit)) return;
   try {
     const name = cachePath(root, file);
-    const data = JSON.stringify({ id, parent, snapshot, stamp });
+    const data = JSON.stringify({ id, parent, snapshot, stamp, baseline, failedLimit });
     if (Buffer.byteLength(data) > 4096) return;
     const previous = cachedAgent(root, file);
     if (previous?.id === id && previous.parent === parent && previous.stamp === stamp &&
+        previous.failedLimit === failedLimit &&
+        JSON.stringify(previous.baseline) === JSON.stringify(baseline) &&
         JSON.stringify(previous.snapshot) === JSON.stringify(snapshot)) return;
     fs.mkdirSync(path.dirname(name), { recursive: true, mode: 0o700 });
     const temp = name + '.' + crypto.randomUUID();
