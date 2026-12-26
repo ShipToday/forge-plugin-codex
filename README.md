@@ -16,6 +16,7 @@ forge, implement user authentication with OAuth
 forge, break down the notifications feature into stories
 forge, estimate story points for PROJ-123
 @forge check status of my feature
+Forge, always assess operating costs where relevant
 ```
 
 Forge runs only when you ask for it. If your message only mentions Forge in
@@ -29,8 +30,10 @@ planning or shipping work or mentions a ticket like `PROJ-123`.
   `https://teams.shiptoday.ai/mcp`.
 - **`forge-autopilot` skill** routes your request to the right Forge workflow
   when you ask Forge by name.
-- **`forge-workflow` skill** helps organization admins create or remove custom
-  Forge workflow overrides.
+- **`forge-workflow` skill** helps organization admins manage Standards, author
+  workflows or remove overrides. A Standard describes an outcome to consider
+  wherever relevant. Review the exact wording and audience before approving a
+  save. Changes apply from the next eligible run.
 - **`forge-feedback` skill** sends feedback to the ShipToday team from inside a
   session. It shows you the exact message first and sends only after you
   confirm.
