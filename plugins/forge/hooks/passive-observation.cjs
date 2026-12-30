@@ -31,6 +31,36 @@ function acknowledgeCommand(sessionId, id) {
   return `node "${path.join(__dirname, 'passive-observation.cjs')}" acknowledge ${sessionId} ${id} <${DISPOSITIONS.join('|')}>`;
 }
 
+// More unsent stretches than this means a server that keeps refusing them, so
+// asking for a line each would only make every checkpoint longer.
+const MAX_EARLIER_LINES = 10;
+
+/** Asks for a line per measured stretch the guard will attach to this checkpoint. */
+function earlierActivityRequest(state) {
+  const pending = Array.isArray(state.unrecorded_activity) ? state.unrecorded_activity : [];
+  if (!pending.length || pending.length > MAX_EARLIER_LINES) return '';
+  return `Also add earlier_activity: an array with one such line for each of these earlier stretches of work, in this order. ` +
+    `Each one ended when a Forge run started in this session: ` +
+    `${pending.map((item) => `${item.start} to ${item.end}`).join('; ')}. ` +
+    `Leave earlier_activity out if you can't tell what was done in each one; never guess. `;
+}
+
+/**
+ * Asks what was done in the stretch this checkpoint measured. It is delivered
+ * at a later prompt, and other work can come in between, so the stretch is
+ * named and anything after it is ruled out. A Forge run records its own steps.
+ */
+function workDoneRequest(pending) {
+  const { start, end } = pending.state_updates.activity_window || {};
+  const stretch = start && end ? `, from ${start} to ${end}` : '';
+  return `Before calling, add activity_summary to its state_updates: one short line on what was done since the last checkpoint` +
+    `${stretch} and before this prompt, e.g. "Fixed the login retry". Describe the work; never name people or customers. ` +
+    `Leave out Forge runs, which are recorded separately, and anything done after that stretch. ` +
+    `Leave activity_summary out if nothing was done or you can't tell. ` +
+    `Set sdlc_stage to the stage of that work: planning, design, development, testing, deployment, maintenance or other; ` +
+    `if you can't tell, keep it as delivered. `;
+}
+
 // Returns developer-context TEXT for this prompt, or ''. prompt-router.cjs
 // wraps it once as additionalContext.
 function deliver(session, state, event) {
@@ -55,7 +85,9 @@ function deliver(session, state, event) {
       checkpoint_delivery: { id: pending.id, at, processed_at: null } });
     return `FORGE PASSIVE CHECKPOINT: Read the existing forge-autopilot skill's ` +
       `Codex passive delivery instructions. Session state: ${JSON.stringify(session.stateFilePath)}. ` +
-      `Process delivered_checkpoint ${pending.id} once in this active turn; preserve the user's substantive final answer.`;
+      `Process delivered_checkpoint ${pending.id} once in this active turn; preserve the user's substantive final answer. ` +
+      `${workDoneRequest(pending)}${earlierActivityRequest(state)}` +
+      `Send every other field exactly as delivered.`;
   }
   if (state.status === 'dismissed' || state.status === 'linked' || state.status === 'logged' || state.forge_observation_enabled === false) {
     if (state.observation_due) session.write({ observation_due: null });

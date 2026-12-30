@@ -41,10 +41,9 @@ Forge is an MCP server; the tools you will call are:
   (and any new custom skills) to the Forge catalog.
 - `forge__delete_workflow` — removes an org- or team-scoped preset, so
   the scope falls back through the cascade (org → system, team → org →
-  system). Most of Forge's built-in workflows ship **disabled**, so
-  falling back to the system default usually stops the workflow running;
-  the launch set ships on and keeps running — see the Delete path for
-  how to state this to the admin.
+  system). Forge's built-in workflows ship **disabled**, so falling back
+  to the system default stops the workflow running — see the Delete path
+  for how to state this to the admin.
 
 ## Manage Standards
 
@@ -53,9 +52,12 @@ Use this path for a continuing outcome across relevant work, including
 admin's stated audience. A one-time review belongs in ordinary work. For
 a check on one saved workflow offer `step_options.check` with a stable
 `id` and single-line `label` on that step. That change goes through workflow
-editing and cannot cover shipped Library runs or one-off plans. Keep an
-explicit request to inspect a learned practice or Keep a workflow separate.
-If the intent is ambiguous, ask which outcome the admin wants.
+editing and does not cover Library runs or one-time plans. A Standard covers
+all of them: when it bears on a request and no step covers it, Forge adds a
+step or a sign-off for it to that run and shows it before the start. The saved
+workflow does not change. Keep an explicit request to inspect a learned
+practice or Keep a workflow separate. If the intent is ambiguous, ask which
+outcome the admin wants.
 
 **Read first.** Call `forge__get_org_standards` with `{}` in the current
 organization, even in a fresh conversation. Use only this service and
@@ -1382,10 +1384,9 @@ store enforces this. Surface the scope explicitly on each candidate so
 the admin sees what will be reset:
 
 - `scope: 'org'` — the org-level override. Removing it deletes the
-  org's configuration for that workflow. For most built-ins it also
-  stops the workflow running: they ship disabled, so with no org row
-  there is nothing left to turn it on. A launch-set built-in (the
-  `get_workflow` system row shows `enabled: true`) keeps running.
+  org's configuration for that workflow. For a built-in it also stops
+  the workflow running: it ships disabled, so with no org row there is
+  nothing left to turn it on.
 - `scope: 'team'` — a team-level override. Removing it reverts that
   one team to the org default, which usually keeps the workflow
   running. If the org has no preset of its own, the team falls all the
@@ -1435,9 +1436,6 @@ the admin cannot be undone.
 > with no org configuration there's nothing left to turn it on. You can
 > re-enable it from the dashboard, or re-author the override here, but
 > this removal cannot be undone."
-
-For a launch-set built-in (its system row is `enabled: true`), say
-instead that it falls back to Forge's default and keeps running.
 
 **Team-scoped target:**
 

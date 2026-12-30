@@ -40,7 +40,10 @@ planning or shipping work or mentions a ticket like `PROJ-123`.
 - **Hooks** (`plugins/forge/hooks/hooks.json`) coordinate session state and
   workflow tracking, and hold tools while a question is waiting for you or a
   write is waiting for your approval. They never read your message to decide
-  anything, make no network calls, and keep session state in local files.
+  anything, make no network calls, and keep session state in local files. For
+  sessions recorded outside a workflow, they ask the agent for silent check-ins
+  that record engineering time with a one-line summary of the work, shown in the
+  dashboard's Activities.
 
 ### Codex hook compatibility
 
