@@ -294,6 +294,60 @@ const WRITE_PATTERNS = [
   /^submit_diff_review$/, /^resolve_diff_thread$/,
   /^save_status_update$/, /^delete_status_update$/, /^save_release$/, /^save_release_note$/,
   /^share_issue$/, /^unshare_issue$/,
+  // Linear again: on 2026-12-21 its connector renamed its tools, from
+  // save_issue to CreateIssue and UpdateIssue. The names above stay for
+  // connectors that still use them. Named one by one, because "anything
+  // starting with Create" would hold other connectors' tools on a guess. Left
+  // out: SetReminder and UpdateInboxNotification, which touch only your own
+  // reminders and inbox, and PrepareFileUpload, which attaches nothing itself.
+  // Linear shows some tools only on certain plans and settings. The pull
+  // request, release and initiative ones come from tool lists other teams
+  // published, not our workspace. Not complete: customers and feature flags
+  // still pass, and so does GenerateReleaseNoteContent, which may only draft
+  // text. Add each by name once someone confirms it.
+  // Issues and comments.
+  /^CreateIssue$/, /^UpdateIssue$/, /^BulkUpdateIssue$/, /^DeleteIssue$/, /^RestoreIssue$/,
+  /^PostComment$/, /^EditComment$/, /^DeleteComment$/, /^ResolveComment$/,
+  // Projects.
+  /^CreateProject$/, /^UpdateProject$/, /^DeleteProject$/, /^RestoreProject$/,
+  /^CreateProjectMilestone$/, /^UpdateProjectMilestone$/, /^DeleteProjectMilestone$/,
+  /^CreateProjectUpdate$/, /^UpdateProjectUpdate$/, /^DeleteProjectUpdate$/,
+  /^UpsertProjectUpdateDraft$/, /^DeleteProjectUpdateDraft$/, /^CreateProjectSlackChannel$/,
+  // Documents, files and attachments.
+  /^CreateDocument$/, /^UpdateDocument$/, /^DeleteDocument$/, /^RestoreDocument$/, /^ShareDocument$/,
+  /^PinDocument$/, /^CreateFile$/, /^CreateAttachmentFromUpload$/, /^UpdateAttachment$/,
+  /^DeleteAttachment$/,
+  // Labels.
+  /^CreateIssueLabel$/, /^UpdateIssueLabel$/, /^DeleteIssueLabel$/, /^RetireIssueLabel$/,
+  /^RestoreIssueLabel$/, /^MergeIssueLabels$/, /^CreateProjectLabel$/, /^UpdateProjectLabel$/,
+  /^DeleteProjectLabel$/, /^RetireProjectLabel$/, /^RestoreProjectLabel$/, /^MergeProjectLabels$/,
+  /^CreateInitiativeLabel$/, /^UpdateInitiativeLabel$/, /^DeleteInitiativeLabel$/,
+  /^RetireInitiativeLabel$/, /^RestoreInitiativeLabel$/, /^MergeInitiativeLabels$/,
+  // Templates and views.
+  /^CreateIssueTemplate$/, /^UpdateIssueTemplate$/, /^CreateProjectTemplate$/,
+  /^UpdateProjectTemplate$/, /^CreateDocumentTemplate$/, /^UpdateDocumentTemplate$/,
+  /^DeleteDocumentTemplate$/, /^CreateIssueView$/, /^UpdateIssueView$/, /^DeleteIssueView$/,
+  /^CreateProjectView$/, /^UpdateProjectView$/, /^DeleteProjectView$/,
+  // Teams, cycles and the workspace.
+  /^CreateTeam$/, /^UpdateTeam$/, /^AddTeamMember$/, /^BulkAddTeamMember$/, /^RemoveTeamMember$/,
+  /^UpdateTeamMemberRole$/, /^UpdateCycle$/, /^CreateTeamResource$/, /^UpdateTeamResource$/,
+  /^DeleteTeamResource$/, /^CreateWorkspaceResource$/, /^UpdateWorkspaceResource$/,
+  /^DeleteWorkspaceResource$/,
+  // Pull requests.
+  /^MergePullRequest$/, /^EnablePullRequestAutoMerge$/, /^UpdatePullRequest$/,
+  /^SubmitPullRequestReview$/, /^EditPullRequestComment$/, /^DeletePullRequestComment$/,
+  /^RetryPullRequestCheck$/,
+  // Releases and initiatives.
+  /^CreateRelease$/, /^UpdateRelease$/, /^CreateReleaseNote$/, /^UpdateReleaseNote$/,
+  /^CreateInitiative$/, /^UpdateInitiative$/, /^DeleteInitiative$/, /^RestoreInitiative$/,
+  /^CreateInitiativeUpdate$/, /^UpdateInitiativeUpdate$/, /^DeleteInitiativeUpdate$/,
+  /^UpsertInitiativeUpdateDraft$/, /^DeleteInitiativeUpdateDraft$/,
+  /^CreateInitiativeView$/, /^UpdateInitiativeView$/, /^DeleteInitiativeView$/,
+  // Reviews, coding sessions, automations and skills.
+  /^RerunPullRequestReview$/, /^UpdatePullRequestReviewFinding$/, /^UpdateRiskAssessment$/,
+  /^SaveReviewCriterion$/, /^DeleteReviewCriterion$/, /^PromptCodingSession$/, /^StopCodingSession$/,
+  /^CreateAutomation$/, /^EditAutomation$/, /^UpdateAutomation$/, /^DeleteAutomation$/,
+  /^RunAutomation$/, /^CreateUserSkill$/, /^UpdateUserSkill$/, /^DeleteUserSkill$/,
   // Atlassian (Rovo MCP): the Jira and Confluence write verbs it exposes.
   /^createJiraIssue$/, /^editJiraIssue$/, /^updateJiraIssue$/, /^addCommentToJiraIssue$/,
   /^transitionJiraIssue$/, /^createConfluencePage$/, /^updateConfluencePage$/,

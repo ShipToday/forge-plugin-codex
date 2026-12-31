@@ -38,7 +38,7 @@ which MCP tools are available in the current session:
 | Connector     | Look for these tool names                                      |
 |---------------|---------------------------------------------------------------|
 | jira          | `searchJiraIssuesUsingJql`, `createJiraIssue`, `updateJiraIssue` |
-| linear        | `save_issue`, `save_comment`, `list_issue_statuses`           |
+| linear        | `RetrieveEntities`, `SearchEntities`, `UpdateIssue` — or, on an older connector, `save_issue`, `save_comment`, `list_issue_statuses` |
 | github        | GitHub MCP tools: `search_issues`, `add_issue_comment`, `search_code`, `get_file_contents`, `list_pull_requests` — or the gh CLI installed and authenticated |
 | slack         | `slack_send_message`, `slack_search_users`, `slack_search_channels` |
 | confluence    | `searchConfluenceUsingCql`, `getConfluencePage`               |
@@ -794,8 +794,8 @@ your job, the same as for shell. Categories are coarse:
 | `read_code` | filesystem reads and search (always allowed regardless) |
 | `ask_user` | direct user question, `request_user_input` or `request_user_input_async`. Forge allows asking; host mode and question-purpose restrictions still apply. |
 | `web` | web fetch and web search tools |
-| `tracker_read` | `list_issues`, `get_issue`, `list_comments`, `search_threads`, … |
-| `tracker_write` | `save_issue`, `create_issue`, `save_comment`, `update_issue`, … |
+| `tracker_read` | `RetrieveEntities`, `SearchEntities`, `list_issues`, `get_issue`, `list_comments`, `search_threads`, … |
+| `tracker_write` | `CreateIssue`, `UpdateIssue`, `PostComment`, `save_issue`, `create_issue`, `save_comment`, `update_issue`, … |
 | `docs_read` | Read connected documents; this category grants no writes |
 | `docs_write` | Create or update connected documents. When the active step explicitly routes an approved document into the repository, use `apply_patch` or an editor write to create or update that ONE canonical routed document only |
 | `messaging` | Slack send |
@@ -1157,7 +1157,7 @@ protocols apply** — they are not in conflict:
    instructions — typically the early "fetch context" steps that read
    from the project tracker, codebase, or documentation tools.
 3. **Defer writes** — surface every write the workflow would normally
-   perform (status updates via `save_issue`, ticket comments, code edits,
+   perform (ticket status updates, ticket comments, code edits,
    `forge__update_state` calls) as part of the plan you present to the user.
    Do NOT execute those writes while plan mode is active.
 4. **After plan mode exits** (the user approves the plan), resume the
